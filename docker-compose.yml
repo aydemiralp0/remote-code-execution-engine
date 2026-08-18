@@ -27,6 +27,23 @@ services:
       timeout: 5s
       retries: 5
 
+  migrate:
+    build: .
+    env_file: .env
+    environment:
+      POSTGRES_HOST: db
+      REDIS_HOST: redis
+    depends_on:
+      db:
+        condition: service_healthy
+    # Şema/migration işlemini tek bir yerden, tek seferde çalıştırıyoruz.
+    # api ve worker artık şema oluşturmuyor, sadece bu servisin başarıyla
+    # bitmesini bekliyor (aşağıdaki depends_on: service_completed_successfully).
+    # Böylece iki container'ın aynı anda şema oluşturmaya çalışması gibi
+    # race condition'lar tamamen ortadan kalkıyor.
+    command: alembic upgrade head
+    restart: "no"
+
   api:
     build: .
     restart: unless-stopped
@@ -42,6 +59,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
 
   worker:
@@ -56,11 +75,20 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     # Worker, sandbox container'larını host'un Docker daemon'ı üzerinde
     # çalıştırıyor (docker.from_env()) — bu yüzden host'un docker.sock'unu
     # container içine mount ediyoruz. Bu, worker container'ının host'un
     # Docker'ına erişebildiği anlamına gelir; ileride bunu daha da
     # kısıtlamak (örn. ayrı bir Docker-in-Docker daemon) düşünülebilir.
+    #
+    # user: root -> Dockerfile artık varsayılan olarak non-root bir kullanıcı
+    # (appuser) kullanıyor, ama worker'ın docker.sock'a erişebilmesi için
+    # (Windows/Docker Desktop'ta soket izinleri host'a göre değişebiliyor)
+    # burada bilinçli olarak root'a geri dönüyoruz. api servisi Docker'a hiç
+    # dokunmadığı için non-root kalabiliyor.
+    user: root
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     command: celery -A worker.celery worker --loglevel=info

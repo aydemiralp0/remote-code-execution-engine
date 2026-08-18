@@ -1,8 +1,8 @@
 import enum
+import datetime
 
-from sqlalchemy import Column, String, Text, Enum as SAEnum
-from sqlalchemy.exc import ProgrammingError, IntegrityError
-from database import Base, engine
+from sqlalchemy import Column, String, Text, DateTime, Enum as SAEnum
+from database import Base
 
 
 class SubmissionStatus(str, enum.Enum):
@@ -48,21 +48,13 @@ class CodeSubmission(Base):
 
     output = Column(Text, nullable=True)
 
+    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
 
-# NOT: create_all() import anında değil, uygulama başlatılırken (main.py'de
-# bir startup adımında) ya da Alembic migration ile çağrılmalı. Şimdilik
-# geriye dönük uyumluluk için burada bırakıyoruz ama production'da Alembic'e
-# geçmen önerilir.
-#
-# api ve worker container'ları aynı anda başladığı için ikisi de bu satırı
-# neredeyse eşzamanlı çalıştırıyor: her ikisi de "submission_status" enum
-# tipi/tablo yok mu diye bakıyor, ikisi de "yok" görüp oluşturmaya çalışıyor
-# (TOCTOU race condition). Biri kazanır, diğeri "already exists" hatası alır.
-# Bu durum zararsız olduğu için (tip zaten oluşturulmuş demektir) burada
-# yutuyoruz. Kalıcı/doğru çözüm: create_all'ı Alembic migration'a taşımak ve
-# sadece tek bir yerden (örn. bir init container) çalıştırmak.
-try:
-    Base.metadata.create_all(bind=engine)
-except (ProgrammingError, IntegrityError) as e:
-    if "already exists" not in str(e):
-        raise
+
+# NOT: Tablo/tip oluşturma artık burada değil, Alembic migration'ları
+# üzerinden yönetiliyor (bkz. alembic/versions/). Şema değiştirdiğinde
+# (yeni kolon, index vb.) `alembic revision --autogenerate -m "..."` ile
+# yeni bir migration üret, `alembic upgrade head` ile uygula. Bu sayede
+# api ve worker container'larının aynı anda şemayı oluşturmaya çalışması
+# gibi race condition'lar da ortadan kalkıyor — migration sadece tek bir
+# yerden (docker-compose.yml'deki migrate servisi) çalıştırılıyor.
