@@ -3,15 +3,15 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 import uuid
 
-# Kendi yazdığımız modülleri içeri aktarıyoruz
 from database import SessionLocal
-from models import CodeSubmission
+from models import CodeSubmission, SubmissionStatus, STATUS_DISPLAY_TR
 from worker import run_code_in_sandbox
 
 app = FastAPI(title="Remote Code Execution Engine (Kalıcı Hafızalı)")
 
+SUPPORTED_LANGUAGES = {"python", "c", "cpp"}
 
-# Her istekte veritabanı bağlantısı açıp kapatan güvenli oturum yöneticisi
+
 def get_db():
     db = SessionLocal()
     try:
@@ -25,38 +25,56 @@ class CodeRequest(BaseModel):
     code: str
 
 
-@app.post("/submit")
+class SubmitResponse(BaseModel):
+    task_id: str
+    message: str
+
+
+class ResultResponse(BaseModel):
+    task_id: str
+    status: str          # kullanıcıya gösterilecek Türkçe metin
+    status_code: str      # makine tarafından okunabilir enum değeri
+    language: str
+    output: str | None
+
+
+@app.post("/submit", response_model=SubmitResponse)
 def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
-    # 1. Kendi benzersiz bilet numaramızı (UUID) üretiyoruz
+    # Dil kontrolünü kuyruğa göndermeden önce API katmanında yapıyoruz,
+    # geçersiz istekler worker'a kadar gitmesin.
+    if request.language not in SUPPORTED_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Desteklenmeyen dil! Sadece {', '.join(SUPPORTED_LANGUAGES)} kullanabilirsiniz.",
+        )
+
     task_id = str(uuid.uuid4())
 
-    # 2. Veritabanında (PostgreSQL) yepyeni bir kayıt oluşturuyoruz
     yeni_kayit = CodeSubmission(
         id=task_id,
         language=request.language,
         code=request.code,
-        status="Bekliyor"  # İlk statü her zaman bekliyordur
+        status=SubmissionStatus.PENDING,
     )
     db.add(yeni_kayit)
-    db.commit()  # Değişiklikleri veritabanına kalıcı olarak yaz
+    db.commit()
 
-    # 3. İşi Redis kuyruğuna (işçiye) bilet numarasıyla beraber gönderiyoruz
     run_code_in_sandbox.apply_async(args=[task_id, request.language, request.code], task_id=task_id)
 
-    return {"task_id": task_id, "message": "Kod veritabanına kaydedildi ve kuyruğa alındı."}
+    return SubmitResponse(task_id=task_id, message="Kod veritabanına kaydedildi ve kuyruğa alındı.")
 
 
-@app.get("/result/{task_id}")
+@app.get("/result/{task_id}", response_model=ResultResponse)
 def get_result(task_id: str, db: Session = Depends(get_db)):
-    # 4. Sonucu Celery'den değil, doğrudan veritabanımızdan sorguluyoruz
     kayit = db.query(CodeSubmission).filter(CodeSubmission.id == task_id).first()
 
     if not kayit:
         raise HTTPException(status_code=404, detail="Bilet numarası bulunamadı.")
 
-    return {
-        "task_id": kayit.id,
-        "status": kayit.status,
-        "language": kayit.language,
-        "output": kayit.output
-    }
+    return ResultResponse(
+        task_id=kayit.id,
+        status=STATUS_DISPLAY_TR.get(kayit.status, kayit.status.value),
+        status_code=kayit.status.value,
+        language=kayit.language,
+        output=kayit.output,
+    )
