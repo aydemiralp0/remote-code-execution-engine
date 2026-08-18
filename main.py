@@ -1,8 +1,23 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, HTTPException
 from pydantic import BaseModel
-from worker import run_code_in_sandbox, celery
+from sqlalchemy.orm import Session
+import uuid
 
-app = FastAPI(title="Remote Code Execution Engine (Asenkron)")
+# Kendi yazdığımız modülleri içeri aktarıyoruz
+from database import SessionLocal
+from models import CodeSubmission
+from worker import run_code_in_sandbox
+
+app = FastAPI(title="Remote Code Execution Engine (Kalıcı Hafızalı)")
+
+
+# Her istekte veritabanı bağlantısı açıp kapatan güvenli oturum yöneticisi
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
 
 
 class CodeRequest(BaseModel):
@@ -11,20 +26,37 @@ class CodeRequest(BaseModel):
 
 
 @app.post("/submit")
-def submit_code(request: CodeRequest):
-    # .delay() komutu sihirli kelimedir: İşlemi bekletmeden anında Redis kuyruğuna atar
-    task = run_code_in_sandbox.delay(request.language, request.code)
+def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
+    # 1. Kendi benzersiz bilet numaramızı (UUID) üretiyoruz
+    task_id = str(uuid.uuid4())
 
-    # Kullanıcıya Docker'ı beklemeden anında bilet (Task ID) dönüyoruz
-    return {"task_id": task.id, "message": "Kod bekleme salonuna alındı."}
+    # 2. Veritabanında (PostgreSQL) yepyeni bir kayıt oluşturuyoruz
+    yeni_kayit = CodeSubmission(
+        id=task_id,
+        language=request.language,
+        code=request.code,
+        status="Bekliyor"  # İlk statü her zaman bekliyordur
+    )
+    db.add(yeni_kayit)
+    db.commit()  # Değişiklikleri veritabanına kalıcı olarak yaz
+
+    # 3. İşi Redis kuyruğuna (işçiye) bilet numarasıyla beraber gönderiyoruz
+    run_code_in_sandbox.apply_async(args=[task_id, request.language, request.code], task_id=task_id)
+
+    return {"task_id": task_id, "message": "Kod veritabanına kaydedildi ve kuyruğa alındı."}
 
 
 @app.get("/result/{task_id}")
-def get_result(task_id: str):
-    # Kullanıcı bilet numarasıyla gelip sonucunu soruyor
-    task_result = celery.AsyncResult(task_id)
+def get_result(task_id: str, db: Session = Depends(get_db)):
+    # 4. Sonucu Celery'den değil, doğrudan veritabanımızdan sorguluyoruz
+    kayit = db.query(CodeSubmission).filter(CodeSubmission.id == task_id).first()
 
-    if task_result.ready():
-        return {"status": "Tamamlandı", "result": task_result.result}
-    else:
-        return {"status": "İşleniyor", "message": "Kod hala kuyrukta veya çalışıyor..."}
+    if not kayit:
+        raise HTTPException(status_code=404, detail="Bilet numarası bulunamadı.")
+
+    return {
+        "task_id": kayit.id,
+        "status": kayit.status,
+        "language": kayit.language,
+        "output": kayit.output
+    }
