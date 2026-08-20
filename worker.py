@@ -1,10 +1,11 @@
-from celery import Celery
-import docker
 import base64
 
+import docker
+from celery import Celery
+
+from config import settings
 from database import SessionLocal
 from models import CodeSubmission, SubmissionStatus
-from config import settings
 
 celery = Celery(
     __name__,

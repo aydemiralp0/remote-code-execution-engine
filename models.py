@@ -1,7 +1,9 @@
-import enum
 import datetime
+import enum
 
-from sqlalchemy import Column, String, Text, DateTime, Enum as SAEnum
+from sqlalchemy import Column, DateTime, String, Text
+from sqlalchemy import Enum as SAEnum
+
 from database import Base
 
 
@@ -48,7 +50,15 @@ class CodeSubmission(Base):
 
     output = Column(Text, nullable=True)
 
-    created_at = Column(DateTime, default=datetime.datetime.utcnow, nullable=False)
+    # NOT: Kolon timezone-naive (migration'daki tanımla tutarlı olması için,
+    # bkz. alembic/versions/0001_...); değeri üretirken timezone-aware bir
+    # datetime alıp tzinfo'yu at, böylece hem `datetime.utcnow()`'un
+    # deprecated uyarısından kaçınıyoruz hem şema ile tutarlı kalıyoruz.
+    created_at = Column(
+        DateTime,
+        default=lambda: datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+        nullable=False,
+    )
 
 
 # NOT: Tablo/tip oluşturma artık burada değil, Alembic migration'ları
