@@ -1,0 +1,401 @@
+﻿/* ============================================================
+   Design tokens — "containment / hazard" kimliği.
+   Bu arayüz bir izolasyon (sandbox) motorunu temsil ediyor; renk ve
+   animasyon dili süs değil, gerçek durumları (işleniyor / güvenli /
+   ihlal) kodluyor.
+   ============================================================ */
+:root {
+  --bg-void: #14171a;
+  --panel: #1c2126;
+  --panel-raised: #22282e;
+  --panel-border: #2a3138;
+
+  --hazard-amber: #f5a623;
+  --hazard-amber-dim: #7a5417;
+  --containment-cyan: #4fd1c5;
+  --containment-cyan-dim: #235b55;
+  --alert-red: #e5484d;
+  --alert-red-dim: #5c1f21;
+
+  --text-primary: #e8eaed;
+  --text-muted: #8b95a1;
+  --text-faint: #5a6270;
+
+  --font-ui: "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+
+  --radius: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-void);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+}
+
+::selection {
+  background: var(--hazard-amber-dim);
+  color: var(--text-primary);
+}
+
+/* ---------- Layout ---------- */
+
+.app-shell {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 28px clamp(16px, 4vw, 48px) 48px;
+  gap: 24px;
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--hazard-amber);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eyebrow::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hazard-amber);
+  box-shadow: 0 0 8px var(--hazard-amber);
+}
+
+.title {
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 700;
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+
+.subtitle {
+  color: var(--text-muted);
+  font-size: 14px;
+  margin: 0;
+  max-width: 640px;
+  line-height: 1.5;
+}
+
+/* ---------- History rail ---------- */
+
+.history-rail {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.history-rail::-webkit-scrollbar {
+  height: 6px;
+}
+.history-rail::-webkit-scrollbar-thumb {
+  background: var(--panel-border);
+  border-radius: 4px;
+}
+
+.history-chip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.history-chip:hover {
+  border-color: var(--text-faint);
+  color: var(--text-primary);
+}
+
+.history-chip .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.history-empty {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 8px 2px;
+}
+
+/* ---------- Main grid ---------- */
+
+.main-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 20px;
+  flex: 1;
+  min-height: 480px;
+}
+
+@media (max-width: 880px) {
+  .main-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--panel-border);
+  background: var(--panel-raised);
+}
+
+.panel-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ---------- Editor panel ---------- */
+
+.lang-select {
+  display: flex;
+  gap: 6px;
+}
+
+.lang-pill {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.lang-pill.active {
+  border-color: var(--hazard-amber);
+  color: var(--hazard-amber);
+  background: rgba(245, 166, 35, 0.08);
+}
+
+.editor-wrap {
+  flex: 1;
+  min-height: 320px;
+}
+
+.run-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-top: 1px solid var(--panel-border);
+  background: var(--panel-raised);
+}
+
+.run-hint {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.run-button {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: 14px;
+  padding: 10px 20px;
+  border-radius: 8px;
+  border: none;
+  background: var(--hazard-amber);
+  color: #1a1204;
+  cursor: pointer;
+  transition: filter 0.15s ease, transform 0.05s ease;
+}
+
+.run-button:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.run-button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.run-button:disabled {
+  background: var(--panel-border);
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+/* ---------- Containment panel — imza öge ---------- */
+
+.containment-panel {
+  position: relative;
+}
+
+/* Durumu, kenarlıkta hareketli bir "hazard stripe" ile kodluyoruz:
+   İşlenirken sarı-siyah şerit dönüyor (gerçek bir tehlike/izolasyon
+   şeridi gibi), başarıyla bitince sabit camgöbeği parıltıya, hata/timeout'ta
+   sabit kırmızıya dönüşüyor. Süs değil — arka planda gerçekten
+   network_disabled / read_only / cap_drop gibi izolasyon önlemleri var. */
+.containment-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+  padding: 2px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease, background 0.25s ease;
+  z-index: 1;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.containment-panel.state-processing::before {
+  opacity: 1;
+  background: repeating-linear-gradient(
+    45deg,
+    var(--hazard-amber) 0 10px,
+    #1a1204 10px 20px
+  );
+  background-size: 200% 200%;
+  animation: hazard-scroll 1.4s linear infinite;
+}
+
+.containment-panel.state-success::before {
+  opacity: 1;
+  background: var(--containment-cyan);
+  box-shadow: 0 0 24px -4px var(--containment-cyan);
+}
+
+.containment-panel.state-error::before {
+  opacity: 1;
+  background: var(--alert-red);
+  box-shadow: 0 0 24px -4px var(--alert-red);
+}
+
+@keyframes hazard-scroll {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 56px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .containment-panel.state-processing::before {
+    animation: none;
+  }
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.status-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  text-transform: uppercase;
+}
+
+.status-badge.pending,
+.status-badge.processing {
+  background: rgba(245, 166, 35, 0.12);
+  color: var(--hazard-amber);
+}
+
+.status-badge.success {
+  background: rgba(79, 209, 197, 0.12);
+  color: var(--containment-cyan);
+}
+
+.status-badge.error {
+  background: rgba(229, 72, 77, 0.12);
+  color: var(--alert-red);
+}
+
+.status-badge.idle {
+  background: rgba(139, 149, 161, 0.12);
+  color: var(--text-muted);
+}
+
+.elapsed {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.output-area {
+  flex: 1;
+  margin: 0;
+  padding: 16px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+}
+
+.output-area.empty {
+  color: var(--text-faint);
+  font-style: normal;
+}
+
+.output-area.error-text {
+  color: #ff9b9e;
+}

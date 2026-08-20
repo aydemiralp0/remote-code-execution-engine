@@ -93,5 +93,13 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     command: celery -A worker.celery worker --loglevel=info
 
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+
 volumes:
   pgdata:

@@ -1,6 +1,11 @@
-from fastapi import FastAPI, Depends, HTTPException
+import asyncio
+
+from fastapi import FastAPI, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from sqlalchemy import desc
 import uuid
 
 from database import SessionLocal
@@ -9,7 +14,20 @@ from worker import run_code_in_sandbox
 
 app = FastAPI(title="Remote Code Execution Engine (Kalıcı Hafızalı)")
 
+# Geliştirme aşamasında frontend (Vite dev server, örn. localhost:5173) ile
+# backend (localhost:8000) farklı portlarda çalıştığı için CORS gerekiyor.
+# Production'da frontend Nginx üzerinden aynı origin'den servis edilirse bu
+# gerekmeyebilir, ama zararı olmadığı için genel bırakıyoruz.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 SUPPORTED_LANGUAGES = {"python", "c", "cpp"}
+# WebSocket, sonucu bu aralıkla (saniye) DB'den tekrar okuyup client'a gönderir.
+WS_POLL_INTERVAL_SEC = 0.5
 
 
 def get_db():
@@ -36,6 +54,24 @@ class ResultResponse(BaseModel):
     status_code: str      # makine tarafından okunabilir enum değeri
     language: str
     output: str | None
+
+
+class HistoryItem(BaseModel):
+    task_id: str
+    status: str
+    status_code: str
+    language: str
+    created_at: str
+
+
+def _to_result_response(kayit: CodeSubmission) -> ResultResponse:
+    return ResultResponse(
+        task_id=kayit.id,
+        status=STATUS_DISPLAY_TR.get(kayit.status, kayit.status.value),
+        status_code=kayit.status.value,
+        language=kayit.language,
+        output=kayit.output,
+    )
 
 
 @app.post("/submit", response_model=SubmitResponse)
@@ -71,10 +107,99 @@ def get_result(task_id: str, db: Session = Depends(get_db)):
     if not kayit:
         raise HTTPException(status_code=404, detail="Bilet numarası bulunamadı.")
 
-    return ResultResponse(
-        task_id=kayit.id,
-        status=STATUS_DISPLAY_TR.get(kayit.status, kayit.status.value),
-        status_code=kayit.status.value,
-        language=kayit.language,
-        output=kayit.output,
+    return _to_result_response(kayit)
+
+
+@app.get("/history", response_model=list[HistoryItem])
+def get_history(limit: int = 20, db: Session = Depends(get_db)):
+    """Son gönderimleri, en yeniden en eskiye doğru döner (üstteki zaman çizelgesi için)."""
+    kayitlar = (
+        db.query(CodeSubmission)
+        .order_by(desc(CodeSubmission.created_at))
+        .limit(min(limit, 100))
+        .all()
     )
+    return [
+        HistoryItem(
+            task_id=k.id,
+            status=STATUS_DISPLAY_TR.get(k.status, k.status.value),
+            status_code=k.status.value,
+            language=k.language,
+            created_at=k.created_at.isoformat(),
+        )
+        for k in kayitlar
+    ]
+
+
+# Terminal (nihai) durumlar — WebSocket bu durumlardan birine ulaşınca
+# son mesajı gönderip bağlantıyı kendisi kapatır.
+TERMINAL_STATUSES = {
+    SubmissionStatus.SUCCESS,
+    SubmissionStatus.COMPILE_OR_RUNTIME_ERROR,
+    SubmissionStatus.TIMEOUT,
+    SubmissionStatus.UNSUPPORTED_LANGUAGE,
+    SubmissionStatus.SYSTEM_ERROR,
+}
+
+
+def _fetch_result_sync(task_id: str):
+    """Senkron DB sorgusu; run_in_threadpool ile async event loop'u bloklamadan çağrılır."""
+    db = SessionLocal()
+    try:
+        kayit = db.query(CodeSubmission).filter(CodeSubmission.id == task_id).first()
+        if not kayit:
+            return None
+        return _to_result_response(kayit), kayit.status
+    finally:
+        db.close()
+
+
+@app.websocket("/ws/{task_id}")
+async def websocket_result(websocket: WebSocket, task_id: str):
+    """
+    Frontend, /submit'ten aldığı task_id ile bu endpoint'e bağlanır.
+    Sunucu, durum nihai (SUCCESS/ERROR/TIMEOUT/...) bir değere ulaşana kadar
+    DB'yi periyodik olarak (WS_POLL_INTERVAL_SEC) kontrol edip her değişikliği
+    client'a JSON olarak gönderir; nihai duruma ulaşınca son mesajı gönderip
+    bağlantıyı kapatır.
+
+    NOT: Bu, Redis pub/sub ile worker'ın anlık "push" yapması yerine, DB
+    üzerinden "poll edip relay etme" yaklaşımıdır — daha az hareketli parça
+    içerdiği için (ekstra pub/sub altyapısı gerektirmiyor) tercih edildi ve
+    bu ölçekte (tek kullanıcı, düşük trafik) performans farkı ihmal
+    edilebilir düzeyde. İleride yüksek eşzamanlılık gerekirse, worker'ın
+    Redis'e publish ettiği, bu endpoint'in subscribe ettiği bir modele
+    geçilebilir.
+    """
+    await websocket.accept()
+
+    last_sent_status = None
+    try:
+        while True:
+            result = await run_in_threadpool(_fetch_result_sync, task_id)
+
+            if result is None:
+                await websocket.send_json({"error": "Bilet numarası bulunamadı."})
+                break
+
+            response, raw_status = result
+
+            if raw_status != last_sent_status:
+                await websocket.send_json(response.model_dump())
+                last_sent_status = raw_status
+
+            if raw_status in TERMINAL_STATUSES:
+                break
+
+            await asyncio.sleep(WS_POLL_INTERVAL_SEC)
+
+    except WebSocketDisconnect:
+        # Kullanıcı sayfadan ayrıldı / bağlantıyı kapattı — sorun değil.
+        pass
+    finally:
+        try:
+            await websocket.close()
+        except RuntimeError:
+            # Zaten kapanmışsa (örn. yukarıda break ile) tekrar kapatmaya
+            # çalışmak hataya yol açabilir, sessizce yut.
+            pass

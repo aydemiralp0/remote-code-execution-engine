@@ -55,7 +55,11 @@ def _run_hardened_container(image: str, command):
         cpu_quota=CPU_QUOTA,
         network_disabled=True,
         read_only=True,
-        tmpfs={"/tmp": "size=16m,mode=1777"},
+        # exec eklenmediğinde bazı Docker/WSL2 kombinasyonlarında /tmp altına
+        # yazılan derlenmiş binary'ler "Permission denied" hatasıyla
+        # çalıştırılamıyor (noexec varsayılan davranış olabiliyor). C/C++
+        # derlemesi tam olarak bu dizine yazıp çalıştırdığı için exec şart.
+        tmpfs={"/tmp": "size=16m,mode=1777,exec"},
         cap_drop=["ALL"],
         security_opt=["no-new-privileges"],
         user="nobody",
