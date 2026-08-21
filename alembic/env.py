@@ -1,9 +1,8 @@
 import sys
-from pathlib import Path
 from logging.config import fileConfig
+from pathlib import Path
 
-from sqlalchemy import engine_from_config
-from sqlalchemy import pool
+from sqlalchemy import engine_from_config, pool
 
 from alembic import context
 
@@ -11,9 +10,8 @@ from alembic import context
 # böylece config.py ve models.py'yi import edebiliyoruz.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from config import settings   # noqa: E402
-from database import Base     # noqa: E402
-import models                 # noqa: E402  (modelleri Base.metadata'ya kaydetmek için import etmek yeterli)
+from config import settings  # noqa: E402
+from database import Base  # noqa: E402
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
