@@ -1,4 +1,4 @@
-﻿/* ============================================================
+/* ============================================================
    Design tokens — "containment / hazard" kimliği.
    Bu arayüz bir izolasyon (sandbox) motorunu temsil ediyor; renk ve
    animasyon dili süs değil, gerçek durumları (işleniyor / güvenli /
@@ -204,6 +204,8 @@ button {
 .lang-select {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .lang-pill {
@@ -292,6 +294,10 @@ button {
   opacity: 0;
   transition: opacity 0.25s ease, background 0.25s ease;
   z-index: 1;
+  /* Bu maske, ::before'u dolu bir dikdörtgen yerine ince bir "çerçeve"ye
+     (ring) çeviriyor — padding kadar içeri girip content-box'ı çıkarıyor.
+     Üç durumun (processing/success/error) hepsi bunu paylaşıyor; sadece
+     background/animation farklılaşıyor. */
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;

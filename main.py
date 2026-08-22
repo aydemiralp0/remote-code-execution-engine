@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from database import SessionLocal
 from models import STATUS_DISPLAY_TR, CodeSubmission, SubmissionStatus
-from worker import run_code_in_sandbox
+from worker import SUPPORTED_LANGUAGES, run_code_in_sandbox
 
 app = FastAPI(title="Remote Code Execution Engine (Kalıcı Hafızalı)")
 
@@ -25,7 +25,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-SUPPORTED_LANGUAGES = {"python", "c", "cpp"}
+# NOT: SUPPORTED_LANGUAGES burada tanımlanmıyor, worker.py'den import
+# ediliyor (yukarıda). Böylece "desteklenen diller" listesi TEK bir yerde
+# (worker.py'deki LANGUAGE_CONFIG) tanımlı kalıyor; bu dosyanın kendi
+# kopyasını tutup worker.py'den bağımsız sürüklenmesi (drift) — daha önce
+# yaşadığımız bir sınıf hata — artık mimari olarak mümkün değil.
+
 # WebSocket, sonucu bu aralıkla (saniye) DB'den tekrar okuyup client'a gönderir.
 WS_POLL_INTERVAL_SEC = 0.5
 
@@ -79,9 +84,10 @@ def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
     # Dil kontrolünü kuyruğa göndermeden önce API katmanında yapıyoruz,
     # geçersiz istekler worker'a kadar gitmesin.
     if request.language not in SUPPORTED_LANGUAGES:
+        desteklenenler = ", ".join(sorted(SUPPORTED_LANGUAGES))
         raise HTTPException(
             status_code=400,
-            detail=f"Desteklenmeyen dil! Sadece {', '.join(SUPPORTED_LANGUAGES)} kullanabilirsiniz.",
+            detail=f"Desteklenmeyen dil! Sadece {desteklenenler} kullanabilirsiniz.",
         )
 
     task_id = str(uuid.uuid4())

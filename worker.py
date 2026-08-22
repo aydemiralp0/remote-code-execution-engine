@@ -29,6 +29,7 @@ def _get_docker_client():
         _docker_client = docker.from_env()
     return _docker_client
 
+
 # --- Güvenlik / kaynak limitleri (config.py / .env üzerinden ayarlanabilir) ---
 MEM_LIMIT = settings.container_mem_limit
 PIDS_LIMIT = settings.container_pids_limit
@@ -37,20 +38,139 @@ CPU_QUOTA = 50_000             # 0.5 CPU çekirdeği
 CONTAINER_TIMEOUT_SEC = settings.container_timeout_sec
 MAX_OUTPUT_CHARS = settings.max_output_chars
 
+# İçerideki `timeout Ns` ile programın kendisi sınırlanıyor; bu, host-side
+# container.wait() timeout'undan (CONTAINER_TIMEOUT_SEC) daha kısa olmalı
+# ki "Zaman Aşımı" durumu düzgün ayırt edilebilsin (derleme dahil toplam
+# süre host-side limiti aşmasın).
+RUN_TIMEOUT_SEC = 2
 
-def _run_hardened_container(image: str, command):
+# --------------------------------------------------------------------------
+# Dil yapılandırması — TEK doğruluk kaynağı. main.py buradan
+# SUPPORTED_LANGUAGES'i import ediyor, böylece iki dosyada ayrı ayrı
+# tanımlanan listelerin birbirinden sapması (önceki bir hatamızda olduğu
+# gibi) artık mümkün değil.
+#
+# "kind" alanı üç dağıtım yolundan birini seçer:
+#   - interpreted: kod doğrudan bir bayrakla (-c / -e / -r) yorumlayıcıya
+#     verilir, shell'e hiç uğramaz (injection riski yok).
+#   - compiled: kaynak dosyaya yazılır, derlenir, sonra çalıştırılır
+#     (iki ayrı adım, C/C++/Java).
+#   - compiled_inline: derleme ve çalıştırma tek komutta birleşik (Go'nun
+#     `go run` komutu gibi).
+# --------------------------------------------------------------------------
+LANGUAGE_CONFIG = {
+    "python": {
+        "image": "python:3.9-slim",
+        "kind": "interpreted",
+        "run_argv": ["python", "-c"],
+    },
+    "javascript": {
+        "image": "node:20-slim",
+        "kind": "interpreted",
+        "run_argv": ["node", "-e"],
+    },
+    "php": {
+        "image": "php:8.3-cli-alpine",
+        "kind": "interpreted",
+        "run_argv": ["php", "-r"],
+    },
+    "c": {
+        "image": "gcc:latest",
+        "kind": "compiled",
+        "filename": "main.c",
+        "compile_cmd": "gcc main.c -o program",
+        "run_cmd": "./program",
+    },
+    "cpp": {
+        "image": "gcc:latest",
+        "kind": "compiled",
+        "filename": "main.cpp",
+        "compile_cmd": "g++ main.cpp -o program",
+        "run_cmd": "./program",
+    },
+    "java": {
+        "image": "eclipse-temurin:21-jdk",
+        "kind": "compiled",
+        # Basit bir online-judge kuralı: kullanıcı kodu `public class Main`
+        # içermeli. javac dosya adının sınıf adıyla eşleşmesini şart koşar.
+        "filename": "Main.java",
+        "compile_cmd": "javac Main.java",
+        "run_cmd": "java Main",
+        "run_timeout_sec": 4,       # JVM açılışı + derleme daha yavaş
+        "container_timeout_sec": 10,
+        "mem_limit": "256m",         # JVM 128m ile sık sık OOM oluyor
+    },
+    "go": {
+        "image": "golang:1.22-alpine",
+        "kind": "compiled_inline",
+        "filename": "main.go",
+        # `go run`, derleme+çalıştırmayı tek komutta birleştiriyor.
+        "run_cmd": "go run main.go",
+        "run_timeout_sec": 4,
+        "container_timeout_sec": 10,
+        "mem_limit": "256m",
+        # Go derleyicisi $HOME altında bir cache dizini ister; salt-okunur
+        # dosya sisteminde bu patlar. tmpfs olan /tmp altına yönlendiriyoruz.
+        "environment": {"GOCACHE": "/tmp/.gocache", "GOPATH": "/tmp/go"},
+    },
+}
+
+SUPPORTED_LANGUAGES = set(LANGUAGE_CONFIG.keys())
+
+
+def _build_run_command(language: str, code: str):
+    """
+    Dil + kaynak koddan, Docker'a verilecek (image, command) çiftini üretir.
+    Bu fonksiyon saf (pure) — Docker'a hiç dokunmaz, sadece komut oluşturur.
+    Bu sayede birim testlerle Docker olmadan da doğrulanabilir.
+    """
+    cfg = LANGUAGE_CONFIG[language]
+    image = cfg["image"]
+    run_timeout = cfg.get("run_timeout_sec", RUN_TIMEOUT_SEC)
+
+    if cfg["kind"] == "interpreted":
+        # Liste formunda komut kullanıyoruz (shell'e hiç uğramıyor), bu
+        # yüzden kullanıcı kodundaki `; rm -rf` gibi shell meta-karakterleri
+        # zaten zararsız — doğrudan yorumlayıcıya tek bir argüman olarak
+        # gidiyor, shell tarafından ayrıştırılmıyor.
+        command = ["timeout", f"{run_timeout}s", *cfg["run_argv"], code]
+
+    else:
+        # compiled / compiled_inline: kaynak kod base64 ile encode edilip
+        # shell içinde dosyaya yazılıyor (kod içindeki tırnak/özel
+        # karakterlerin shell'i bozmasını engellemek için).
+        encoded = base64.b64encode(code.encode("utf-8")).decode("utf-8")
+        parts = [f"cd /tmp && echo {encoded} | base64 -d > {cfg['filename']}"]
+        if cfg["kind"] == "compiled":
+            parts.append(cfg["compile_cmd"])
+        parts.append(f"timeout {run_timeout}s {cfg['run_cmd']}")
+        command = ["bash", "-c", " && ".join(parts)]
+
+    return image, command
+
+
+def _run_hardened_container(language: str, command):
     """
     Ortak, sertleştirilmiş Docker container çalıştırma fonksiyonu.
-    Tüm dillerin (python, c, cpp) aynı izolasyon seviyesinden geçmesini sağlar.
+    Tüm dillerin aynı izolasyon seviyesinden geçmesini sağlar; sadece
+    bellek limiti ve host-side timeout dile göre override edilebiliyor
+    (bkz. LANGUAGE_CONFIG — örn. Java/Go daha fazla belleğe/süreye ihtiyaç
+    duyuyor).
     """
+    cfg = LANGUAGE_CONFIG[language]
+    mem_limit = cfg.get("mem_limit", MEM_LIMIT)
+    container_timeout = cfg.get("container_timeout_sec", CONTAINER_TIMEOUT_SEC)
+    extra_env = cfg.get("environment", {})
+
     client = _get_docker_client()
+    image = cfg["image"]
     container = client.containers.run(
         image,
         command=command,
         detach=True,
         remove=False,
-        mem_limit=MEM_LIMIT,
-        memswap_limit=MEM_LIMIT,
+        mem_limit=mem_limit,
+        memswap_limit=mem_limit,
         pids_limit=PIDS_LIMIT,
         cpu_period=CPU_PERIOD,
         cpu_quota=CPU_QUOTA,
@@ -58,17 +178,18 @@ def _run_hardened_container(image: str, command):
         read_only=True,
         # exec eklenmediğinde bazı Docker/WSL2 kombinasyonlarında /tmp altına
         # yazılan derlenmiş binary'ler "Permission denied" hatasıyla
-        # çalıştırılamıyor (noexec varsayılan davranış olabiliyor). C/C++
-        # derlemesi tam olarak bu dizine yazıp çalıştırdığı için exec şart.
-        tmpfs={"/tmp": "size=16m,mode=1777,exec"},
+        # çalıştırılamıyor (noexec varsayılan davranış olabiliyor). C/C++/
+        # Java/Go derlemesi tam olarak bu dizine yazıp çalıştırdığı için
+        # exec şart.
+        tmpfs={"/tmp": "size=64m,mode=1777,exec"},
         cap_drop=["ALL"],
         security_opt=["no-new-privileges"],
         user="nobody",
-        environment={},
+        environment=extra_env,
     )
 
     try:
-        result = container.wait(timeout=CONTAINER_TIMEOUT_SEC)
+        result = container.wait(timeout=container_timeout)
         exit_code = result.get("StatusCode", 1)
         logs = container.logs(stdout=True, stderr=True)
     except Exception:
@@ -99,31 +220,16 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
     db.commit()
 
     try:
-        if language not in ["python", "c", "cpp"]:
+        if language not in SUPPORTED_LANGUAGES:
+            desteklenenler = ", ".join(sorted(SUPPORTED_LANGUAGES))
             kayit.status = SubmissionStatus.UNSUPPORTED_LANGUAGE
-            kayit.output = "Desteklenmeyen dil! Sadece python, c veya cpp kullanabilirsiniz."
+            kayit.output = f"Desteklenmeyen dil! Sadece {desteklenenler} kullanabilirsiniz."
             db.commit()
             db.close()
             return
 
-        if language == "python":
-            imaj_adi = "python:3.9-slim"
-            komut = ['timeout', '2s', 'python', '-c', code]
-
-        else:
-            imaj_adi = "gcc:latest"
-            uzanti = "c" if language == "c" else "cpp"
-            derleyici = "gcc" if language == "c" else "g++"
-
-            encoded_code = base64.b64encode(code.encode('utf-8')).decode('utf-8')
-
-            shell_komutu = (
-                f"cd /tmp && echo {encoded_code} | base64 -d > main.{uzanti} && "
-                f"{derleyici} main.{uzanti} -o program && timeout 2s ./program"
-            )
-            komut = ['bash', '-c', shell_komutu]
-
-        exit_code, logs = _run_hardened_container(imaj_adi, komut)
+        image, command = _build_run_command(language, code)
+        exit_code, logs = _run_hardened_container(language, command)
         output_text = logs.decode("utf-8", errors="replace").strip()
 
         if len(output_text) > MAX_OUTPUT_CHARS:
@@ -134,7 +240,7 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
             kayit.output = output_text
         elif exit_code == 124:
             kayit.status = SubmissionStatus.TIMEOUT
-            kayit.output = "Güvenlik İhlali: Kodunuz maksimum süreyi (2 saniye) aştığı için sonlandırıldı."
+            kayit.output = "Güvenlik İhlali: Kodunuz maksimum süreyi aştığı için sonlandırıldı."
         else:
             kayit.status = SubmissionStatus.COMPILE_OR_RUNTIME_ERROR
             kayit.output = output_text

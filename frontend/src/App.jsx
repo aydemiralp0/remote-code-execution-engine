@@ -5,6 +5,17 @@ const LANGUAGES = [
   { id: "python", label: "Python", monacoId: "python", template: "print('Merhaba, Sandbox!')" },
   { id: "c", label: "C", monacoId: "c", template: '#include <stdio.h>\n\nint main() {\n    printf("Merhaba, Sandbox!\\n");\n    return 0;\n}' },
   { id: "cpp", label: "C++", monacoId: "cpp", template: '#include <iostream>\n\nint main() {\n    std::cout << "Merhaba, Sandbox!" << std::endl;\n    return 0;\n}' },
+  {
+    id: "java",
+    label: "Java",
+    monacoId: "java",
+    // NOT: Sandbox, kodu her zaman Main.java olarak kaydediyor (javac'ın
+    // şartı: dosya adı, public sınıfın adıyla eşleşmeli). Bu yüzden burada
+    // kullanıcıya gösterilen şablon de sınıfı "Main" olarak adlandırıyor —
+    // farklı bir sınıf adı kullanılırsa derleme hatası alınır.
+    template:
+      'public class Main {\n    public static void main(String[] args) {\n        System.out.println("Merhaba, Sandbox!");\n    }\n}',
+  },
 ];
 
 // Backend'in enum değerlerini arayüzdeki durum sınıflarına eşliyoruz.
