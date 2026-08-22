@@ -16,6 +16,12 @@ const LANGUAGES = [
     template:
       'public class Main {\n    public static void main(String[] args) {\n        System.out.println("Merhaba, Sandbox!");\n    }\n}',
   },
+  {
+    id: "javascript",
+    label: "JavaScript",
+    monacoId: "javascript",
+    template: "console.log('Merhaba, Sandbox!')",
+  },
 ];
 
 // Backend'in enum değerlerini arayüzdeki durum sınıflarına eşliyoruz.
