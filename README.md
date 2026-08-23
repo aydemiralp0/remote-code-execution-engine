@@ -5,7 +5,7 @@ olmayan, salt-okunur dosya sistemine sahip, kaynak sınırlı bir Docker konteyn
 izole şekilde çalıştıran; sonucu kalıcı olarak veritabanında saklayan ve arayüze
 WebSocket üzerinden canlı olarak yansıtan uçtan uca bir sistem.
 
-![CI](https://github.com/KULLANICI_ADIN/REPO_ADIN/actions/workflows/ci.yml/badge.svg)
+![CI](https://github.com/aydemiralp0/remote-code-execution-engine/actions/workflows/ci.yml/badge.svg)
 
 ---
 
