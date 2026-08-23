@@ -111,11 +111,38 @@ LANGUAGE_CONFIG = {
         "mem_limit": "256m",
         # Go derleyicisi $HOME altında bir cache dizini ister; salt-okunur
         # dosya sisteminde bu patlar. tmpfs olan /tmp altına yönlendiriyoruz.
-        "environment": {"GOCACHE": "/tmp/.gocache", "GOPATH": "/tmp/go"},
+        # HOME'u da /tmp'e çekiyoruz — bazı go alt komutları (örn. config
+        # dosyası için os.UserConfigDir()) $HOME'a bakıyor; container'daki
+        # "nobody" kullanıcısının home dizini olmadığı için bu ayarlanmazsa
+        # beklenmedik bir "permission denied" ile karşılaşma riski var.
+        "environment": {"GOCACHE": "/tmp/.gocache", "GOPATH": "/tmp/go", "HOME": "/tmp"},
     },
 }
 
 SUPPORTED_LANGUAGES = set(LANGUAGE_CONFIG.keys())
+
+
+def _normalize_php_code(code: str) -> str:
+    """
+    `php -r` modu, kodun `<?php` etiketi OLMADAN, doğrudan PHP context'inde
+    yazıldığını varsayar — `<?php echo 1;` gibi tag içeren, PHP'de son derece
+    doğal/yaygın bir kod verilirse "unexpected token" parse hatasıyla patlar.
+    Kullanıcı deneyimini bu sandbox kısıtına göre şaşırtmamak için, baştaki
+    `<?php`/`<?` ve sondaki `?>` etiketlerini (varsa) burada temizliyoruz —
+    böylece hem tag'li hem tag'siz kod aynı şekilde çalışır.
+    """
+    stripped = code.strip()
+    lower = stripped.lower()
+    if lower.startswith("<?php"):
+        stripped = stripped[len("<?php"):]
+    elif lower.startswith("<?"):
+        stripped = stripped[len("<?"):]
+
+    stripped = stripped.strip()
+    if stripped.endswith("?>"):
+        stripped = stripped[: -len("?>")]
+
+    return stripped.strip()
 
 
 def _build_run_command(language: str, code: str):
@@ -129,22 +156,39 @@ def _build_run_command(language: str, code: str):
     run_timeout = cfg.get("run_timeout_sec", RUN_TIMEOUT_SEC)
 
     if cfg["kind"] == "interpreted":
+        if language == "php":
+            code = _normalize_php_code(code)
+
         # Liste formunda komut kullanıyoruz (shell'e hiç uğramıyor), bu
         # yüzden kullanıcı kodundaki `; rm -rf` gibi shell meta-karakterleri
         # zaten zararsız — doğrudan yorumlayıcıya tek bir argüman olarak
         # gidiyor, shell tarafından ayrıştırılmıyor.
-        command = ["timeout", f"{run_timeout}s", *cfg["run_argv"], code]
+        #
+        # NOT: `timeout`'a süreyi birim son eki OLMADAN (`"2"`, `"2s"` değil)
+        # veriyoruz — GNU coreutils'in timeout'u "2s" gibi son ekleri kabul
+        # eder, ama Alpine tabanlı image'larda (php, go) bulunan BusyBox'un
+        # timeout'u yalnızca düz sayı kabul ediyor. Son ek olmadan her ikisi
+        # de değeri saniye olarak yorumluyor, yani düz sayı iki tarafta da
+        # güvenli/taşınabilir seçim.
+        command = ["timeout", str(run_timeout), *cfg["run_argv"], code]
 
     else:
         # compiled / compiled_inline: kaynak kod base64 ile encode edilip
         # shell içinde dosyaya yazılıyor (kod içindeki tırnak/özel
         # karakterlerin shell'i bozmasını engellemek için).
+        #
+        # NOT: `bash` değil `sh` kullanıyoruz — gcc/eclipse-temurin (Debian
+        # tabanlı) image'larında ikisi de var, ama golang:1.22-alpine gibi
+        # Alpine tabanlı image'larda `bash` YOK, sadece BusyBox `sh` var.
+        # Komut zincirimiz (`cd`, `&&`, `echo | base64 -d >`, `timeout`)
+        # tamamen POSIX uyumlu olduğu için bash'e özgü bir sözdizimine
+        # ihtiyacımız yok — `sh` her iki image ailesinde de çalışıyor.
         encoded = base64.b64encode(code.encode("utf-8")).decode("utf-8")
         parts = [f"cd /tmp && echo {encoded} | base64 -d > {cfg['filename']}"]
         if cfg["kind"] == "compiled":
             parts.append(cfg["compile_cmd"])
-        parts.append(f"timeout {run_timeout}s {cfg['run_cmd']}")
-        command = ["bash", "-c", " && ".join(parts)]
+        parts.append(f"timeout {run_timeout} {cfg['run_cmd']}")
+        command = ["sh", "-c", " && ".join(parts)]
 
     return image, command
 
@@ -235,10 +279,18 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
         if len(output_text) > MAX_OUTPUT_CHARS:
             output_text = output_text[:MAX_OUTPUT_CHARS] + "\n...[çıktı kesildi]"
 
+        # GNU coreutils'in `timeout`'u süre aşımında 124 döner. Alpine tabanlı
+        # image'larda (php, go) kullanılan BusyBox'un `timeout`'u ise farklı
+        # bir exit code (SIGTERM/SIGKILL ile öldürüldüğü için 137/143)
+        # döndürebilir. İkisini de "Zaman Aşımı" olarak tanıyoruz; aksi halde
+        # BusyBox tabanlı dillerde gerçek bir timeout, yanlışlıkla "Çalışma
+        # Hatası" gibi görünebilirdi.
+        TIMEOUT_EXIT_CODES = {124, 137, 143}
+
         if exit_code == 0:
             kayit.status = SubmissionStatus.SUCCESS
             kayit.output = output_text
-        elif exit_code == 124:
+        elif exit_code in TIMEOUT_EXIT_CODES:
             kayit.status = SubmissionStatus.TIMEOUT
             kayit.output = "Güvenlik İhlali: Kodunuz maksimum süreyi aştığı için sonlandırıldı."
         else:

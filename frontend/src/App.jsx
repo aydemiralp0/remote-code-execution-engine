@@ -22,6 +22,22 @@ const LANGUAGES = [
     monacoId: "javascript",
     template: "console.log('Merhaba, Sandbox!')",
   },
+  {
+    id: "php",
+    label: "PHP",
+    monacoId: "php",
+    // NOT: Sandbox `php -r` modunu kullanıyor, bu yüzden <?php etiketi
+    // gerekmiyor (backend zaten varsa temizliyor, ama şablon en doğal
+    // — etiketsiz — halini gösteriyor).
+    template: 'echo "Merhaba, Sandbox!";',
+  },
+  {
+    id: "go",
+    label: "Go",
+    monacoId: "go",
+    template:
+      'package main\n\nimport "fmt"\n\nfunc main() {\n    fmt.Println("Merhaba, Sandbox!")\n}',
+  },
 ];
 
 // Backend'in enum değerlerini arayüzdeki durum sınıflarına eşliyoruz.
