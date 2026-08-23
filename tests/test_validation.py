@@ -10,9 +10,14 @@ client = TestClient(app)
 
 
 def test_submit_rejects_unsupported_language():
-    """Desteklenmeyen dil, DB'ye/kuyruğa hiç gitmeden 400 ile reddedilmeli."""
+    """Desteklenmeyen dil, DB'ye/kuyruğa hiç gitmeden 400 ile reddedilmeli.
+
+    NOT: Buradaki dil kasıtlı olarak gerçekçi bir uydurma isim
+    ("brainfck-9000") — projeye zamanla yeni diller eklendikçe (bkz.
+    worker.py LANGUAGE_CONFIG) bu test, gerçekten desteklenen bir dili
+    "desteklenmiyor" varsayıp kırılmasın diye."""
     response = client.post(
-        "/submit", json={"language": "javascript", "code": "console.log(1)"}
+        "/submit", json={"language": "brainfck-9000", "code": "console.log(1)"}
     )
     assert response.status_code == 400
     assert "Desteklenmeyen dil" in response.json()["detail"]
