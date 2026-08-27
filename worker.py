@@ -115,7 +115,32 @@ LANGUAGE_CONFIG = {
         # dosyası için os.UserConfigDir()) $HOME'a bakıyor; container'daki
         # "nobody" kullanıcısının home dizini olmadığı için bu ayarlanmazsa
         # beklenmedik bir "permission denied" ile karşılaşma riski var.
-        "environment": {"GOCACHE": "/tmp/.gocache", "GOPATH": "/tmp/go", "HOME": "/tmp"},
+        #
+        # GOMAXPROCS=1: Go derleyicisi varsayılan olarak HOST'un CPU sayısı
+        # kadar paralel worker process/thread açmaya çalışıyor (host'ta 8+
+        # çekirdek varsa bu sayı hızla artıyor). Bizim cgroup pids_limit
+        # sınırımız buna yetişmeyince derleyici "fork/exec: resource
+        # temporarily unavailable" (EAGAIN) hatasıyla patlıyordu — sandbox
+        # zaten tek bir küçük programı derleyip çalıştırdığı için paralel
+        # derlemeye hiç ihtiyaç yok, GOMAXPROCS=1 ile sorunu kökten çözüyoruz.
+        "environment": {
+            "GOCACHE": "/tmp/.gocache",
+            "GOPATH": "/tmp/go",
+            "HOME": "/tmp",
+            "GOMAXPROCS": "1",
+        },
+        # GOMAXPROCS=1 kök nedeni gideriyor, ama yine de küçük bir güvenlik
+        # payı bırakmak için pids_limit'i diğer dillerden biraz yüksek
+        # tutuyoruz (go build/run zaten birkaç yardımcı process açıyor).
+        # GOMAXPROCS=1 kök nedenin büyük kısmını gideriyor, ama elle yapılan
+        # tekil testte (boşta bir sistemde) sorun görülmemesine rağmen,
+        # Celery worker'ın concurrency=12 ile aynı anda birden fazla
+        # container/process çalıştırabildiği gerçek kullanımda "fork/exec:
+        # resource temporarily unavailable" tekrar görülebiliyordu (exit
+        # code 2). Bu, host üzerindeki eşzamanlı yükün, Go runtime'ının
+        # açtığı yardımcı thread'lerle (GC, sysmon, netpoller vb.) birlikte
+        # sınırı zorlamasından kaynaklanıyor olabilir. Payı yükseltiyoruz.
+        "pids_limit": 128,
     },
 }
 
@@ -203,6 +228,7 @@ def _run_hardened_container(language: str, command):
     """
     cfg = LANGUAGE_CONFIG[language]
     mem_limit = cfg.get("mem_limit", MEM_LIMIT)
+    pids_limit = cfg.get("pids_limit", PIDS_LIMIT)
     container_timeout = cfg.get("container_timeout_sec", CONTAINER_TIMEOUT_SEC)
     extra_env = cfg.get("environment", {})
 
@@ -215,7 +241,7 @@ def _run_hardened_container(language: str, command):
         remove=False,
         mem_limit=mem_limit,
         memswap_limit=mem_limit,
-        pids_limit=PIDS_LIMIT,
+        pids_limit=pids_limit,
         cpu_period=CPU_PERIOD,
         cpu_quota=CPU_QUOTA,
         network_disabled=True,
@@ -278,6 +304,19 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
 
         if len(output_text) > MAX_OUTPUT_CHARS:
             output_text = output_text[:MAX_OUTPUT_CHARS] + "\n...[çıktı kesildi]"
+
+        # Bazı arıza türlerinde (örn. OCI runtime seviyesinde komutun hiç
+        # başlatılamaması, disk/izin sorunları) konteyner sıfır olmayan bir
+        # exit code ile biter ama container.logs() hiçbir bayt döndürmez —
+        # bu durumda kullanıcıya tamamen boş bir mesaj göstermek yerine en
+        # azından exit code'u belirtiyoruz, ki hata sessizce kaybolmasın.
+        if not output_text and exit_code != 0:
+            output_text = (
+                f"[İşlem {exit_code} exit koduyla sonlandı ancak herhangi bir "
+                f"çıktı (stdout/stderr) yakalanamadı. Bu genelde sandbox "
+                f"seviyesinde bir sorunu işaret eder — worker container "
+                f"loglarını (`docker compose logs worker`) kontrol edin.]"
+            )
 
         # GNU coreutils'in `timeout`'u süre aşımında 124 döner. Alpine tabanlı
         # image'larda (php, go) kullanılan BusyBox'un `timeout`'u ise farklı
