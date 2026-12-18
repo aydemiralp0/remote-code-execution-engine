@@ -87,6 +87,7 @@ export default function App() {
   const wsRef = useRef(null);
   const timerRef = useRef(null);
   const startTimeRef = useRef(null);
+  const runRef = useRef(null);
 
   const isRunning = statusCode === "PENDING" || statusCode === "PROCESSING";
 
@@ -191,7 +192,13 @@ export default function App() {
       .then((data) => setOutput(data.output))
       .catch(() => setOutput("Sonuç yüklenemedi."));
   }
+  runRef.current = handleRun;
 
+  function handleEditorMount(editor, monaco) {
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+      runRef.current?.();
+    });
+  }
   const statusInfo = statusCode ? STATUS_MAP[statusCode] : null;
 
   return (
@@ -242,6 +249,7 @@ export default function App() {
               language={language.monacoId}
               value={code}
               onChange={(value) => setCode(value ?? "")}
+              onMount={handleEditorMount}
               theme="vs-dark"
               options={{
                 fontFamily: "JetBrains Mono, monospace",
