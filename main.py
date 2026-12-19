@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from database import SessionLocal
 from models import STATUS_DISPLAY_TR, CodeSubmission, SubmissionStatus
+from security import get_db, rate_limit_submit, require_api_key
 from worker import SUPPORTED_LANGUAGES, run_code_in_sandbox
 
 app = FastAPI(title="Remote Code Execution Engine (Kalıcı Hafızalı)")
@@ -35,12 +36,6 @@ app.add_middleware(
 WS_POLL_INTERVAL_SEC = 0.5
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 class CodeRequest(BaseModel):
@@ -79,7 +74,11 @@ def _to_result_response(kayit: CodeSubmission) -> ResultResponse:
     )
 
 
-@app.post("/submit", response_model=SubmitResponse)
+@app.post(
+    "/submit",
+    response_model=SubmitResponse,
+    dependencies=[Depends(rate_limit_submit), Depends(require_api_key)],
+)
 def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
     # Dil kontrolünü kuyruğa göndermeden önce API katmanında yapıyoruz,
     # geçersiz istekler worker'a kadar gitmesin.

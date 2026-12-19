@@ -2,11 +2,25 @@
 DB/Redis'e hiç dokunmayan, sadece giriş doğrulama mantığını test eden
 testler. Bunlar her ortamda (lokal, CI, Docker olmadan) hızlıca çalışır.
 """
+import pytest
 from fastapi.testclient import TestClient
 
+import security
 from main import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def skip_auth_and_rate_limit():
+    """Bu dosya sadece istek doğrulamasını (dil/alan kontrolü) test ediyor; auth
+    ve rate limit ayrı test ediliyor (bkz. test_security.py). Redis/DB
+    gerektirmemeleri için burada devre dışı bırakıp test sonunda geri alıyoruz."""
+    app.dependency_overrides[security.require_api_key] = lambda: None
+    app.dependency_overrides[security.rate_limit_submit] = lambda: None
+    yield
+    app.dependency_overrides.pop(security.require_api_key, None)
+    app.dependency_overrides.pop(security.rate_limit_submit, None)
 
 
 def test_submit_rejects_unsupported_language():

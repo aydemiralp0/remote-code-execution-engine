@@ -8,9 +8,14 @@ Lokal olarak çalıştırmak için:
     alembic upgrade head
     pytest -m integration
 """
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 
+import main
+import manage_keys
+from database import SessionLocal
 from main import app
 
 client = TestClient(app)
@@ -18,8 +23,22 @@ client = TestClient(app)
 pytestmark = pytest.mark.integration
 
 
-def test_submit_creates_pending_and_result_is_retrievable():
-    response = client.post("/submit", json={"language": "python", "code": "print(1)"})
+@pytest.fixture
+def auth_headers():
+    """Gerçek DB'ye bir API key yazar; her test için benzersiz IP kullanır ki
+    rate limit sayaçları (Redis) testler arasında birbirini etkilemesin."""
+    db = SessionLocal()
+    try:
+        _, plain = manage_keys.create_key(db, f"test-{uuid.uuid4().hex[:8]}", "integration")
+    finally:
+        db.close()
+    return {"X-API-Key": plain, "X-Real-IP": f"10.{uuid.uuid4().int % 250}.{uuid.uuid4().int % 250}.1"}
+
+
+def test_submit_creates_pending_and_result_is_retrievable(auth_headers):
+    response = client.post(
+        "/submit", json={"language": "python", "code": "print(1)"}, headers=auth_headers
+    )
     assert response.status_code == 200
     task_id = response.json()["task_id"]
     assert task_id
@@ -35,14 +54,23 @@ def test_submit_creates_pending_and_result_is_retrievable():
     assert body["status_code"] == "PENDING"
 
 
+def test_submit_without_api_key_is_rejected():
+    response = client.post(
+        "/submit",
+        json={"language": "python", "code": "print(1)"},
+        headers={"X-Real-IP": f"10.9.{uuid.uuid4().int % 250}.1"},
+    )
+    assert response.status_code == 401
+
+
 def test_result_for_unknown_task_id_returns_404():
     response = client.get("/result/does-not-exist")
     assert response.status_code == 404
 
 
-def test_history_includes_recent_submission():
+def test_history_includes_recent_submission(auth_headers):
     submit_response = client.post(
-        "/submit", json={"language": "cpp", "code": "int main(){return 0;}"}
+        "/submit", json={"language": "cpp", "code": "int main(){return 0;}"}, headers=auth_headers
     )
     task_id = submit_response.json()["task_id"]
 
@@ -50,3 +78,12 @@ def test_history_includes_recent_submission():
     assert history.status_code == 200
     task_ids = [item["task_id"] for item in history.json()]
     assert task_id in task_ids
+
+
+def test_rate_limit_with_real_redis(auth_headers, monkeypatch):
+    # Kuyruğa gerçekten görev atmaya gerek yok, sadece sayaç davranışını test ediyoruz.
+    monkeypatch.setattr(main.run_code_in_sandbox, "apply_async", lambda **kw: None)
+    payload = {"language": "python", "code": "print(1)"}
+    codes = [client.post("/submit", json=payload, headers=auth_headers).status_code for _ in range(11)]
+    assert codes[:10] == [200] * 10
+    assert codes[10] == 429

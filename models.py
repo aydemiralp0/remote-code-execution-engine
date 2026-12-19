@@ -1,7 +1,14 @@
 import datetime
 import enum
+# NOT: Tablo/tip oluşturma artık burada değil, Alembic migration'ları
+# üzerinden yönetiliyor (bkz. alembic/versions/). Şema değiştirdiğinde
+# (yeni kolon, index vb.) `alembic revision --autogenerate -m "..."` ile
+# yeni bir migration üret, `alembic upgrade head` ile uygula. Bu sayede
+# api ve worker container'larının aynı anda şemayı oluşturmaya çalışması
+# gibi race condition'lar da ortadan kalkıyor — migration sadece tek bir
+# yerden (docker-compose.yml'deki migrate servisi) çalıştırılıyor.
 
-from sqlalchemy import Column, DateTime, String, Text
+from sqlalchemy import Boolean, Column, DateTime, String, Text
 from sqlalchemy import Enum as SAEnum
 
 from database import Base
@@ -61,10 +68,3 @@ class CodeSubmission(Base):
     )
 
 
-# NOT: Tablo/tip oluşturma artık burada değil, Alembic migration'ları
-# üzerinden yönetiliyor (bkz. alembic/versions/). Şema değiştirdiğinde
-# (yeni kolon, index vb.) `alembic revision --autogenerate -m "..."` ile
-# yeni bir migration üret, `alembic upgrade head` ile uygula. Bu sayede
-# api ve worker container'larının aynı anda şemayı oluşturmaya çalışması
-# gibi race condition'lar da ortadan kalkıyor — migration sadece tek bir
-# yerden (docker-compose.yml'deki migrate servisi) çalıştırılıyor.
