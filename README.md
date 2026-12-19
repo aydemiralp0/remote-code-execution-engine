@@ -224,14 +224,14 @@ Her push/PR'da GitHub Actions şunları otomatik çalıştırır:
   microVM tabanlı çözümler kadar güçlü bir izolasyon sağlamaz — bu bilinçli bir
   mimari tercih, ancak production'da gerçek kullanıcı trafiği alacaksa bu sınırın
   farkında olunmalı.
-- Kimlik doğrulama / rate limiting yok — şu an herkes sınırsız istek
-  gönderebiliyor.
+- /result, /historyve WebSocket uç noktaları hâlâ kimlik doğrulaması istemiyor 
+  (yalnızca/submit API key + rate limit ile korunuyor).
 - WebSocket, gerçek push (Redis pub/sub) yerine DB polling ile çalışıyor; bu
   ölçekte yeterli ama çok yüksek eşzamanlılıkta yeniden değerlendirilmeli.
 
 ## Gelecek planları
 
-- [ ] API key tabanlı kimlik doğrulama + rate limiting
+- [X] API key tabanlı kimlik doğrulama + rate limiting
 - [ ] Worker/sandbox mantığı için Docker'ı mock'layan birim testleri
 - [ ] Basit bir `/metrics` endpoint'i (istek sayısı, ortalama süre, başarı oranı)
 - [ ] gVisor (`runsc`) ile daha güçlü izolasyon değerlendirmesi
@@ -242,4 +242,4 @@ Her push/PR'da GitHub Actions şunları otomatik çalıştırır:
 
 ## Lisans
 
-MIT
+[MIT](LICENSE)
