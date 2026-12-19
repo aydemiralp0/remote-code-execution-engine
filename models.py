@@ -1,12 +1,5 @@
 import datetime
 import enum
-# NOT: Tablo/tip oluşturma artık burada değil, Alembic migration'ları
-# üzerinden yönetiliyor (bkz. alembic/versions/). Şema değiştirdiğinde
-# (yeni kolon, index vb.) `alembic revision --autogenerate -m "..."` ile
-# yeni bir migration üret, `alembic upgrade head` ile uygula. Bu sayede
-# api ve worker container'larının aynı anda şemayı oluşturmaya çalışması
-# gibi race condition'lar da ortadan kalkıyor — migration sadece tek bir
-# yerden (docker-compose.yml'deki migrate servisi) çalıştırılıyor.
 
 from sqlalchemy import Boolean, Column, DateTime, String, Text
 from sqlalchemy import Enum as SAEnum
@@ -68,3 +61,30 @@ class CodeSubmission(Base):
     )
 
 
+class ApiKey(Base):
+    """
+    API anahtarları. Düz anahtar ASLA saklanmaz, yalnızca SHA-256 özeti
+    (key_hash) tutulur; bir kullanıcının (owner) birden fazla anahtarı
+    olabilir ve her biri tek tek iptal edilebilir (revoked).
+    """
+    __tablename__ = "api_keys"
+
+    id = Column(String, primary_key=True)
+    key_hash = Column(String(64), unique=True, nullable=False, index=True)
+    owner = Column(String, nullable=False, index=True)
+    name = Column(String, nullable=True)  # örn. "laptop", "ci"
+    revoked = Column(Boolean, nullable=False, default=False)
+    created_at = Column(
+        DateTime,
+        default=lambda: datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+        nullable=False,
+    )
+
+
+# NOT: Tablo/tip oluşturma artık burada değil, Alembic migration'ları
+# üzerinden yönetiliyor (bkz. alembic/versions/). Şema değiştirdiğinde
+# (yeni kolon, index vb.) `alembic revision --autogenerate -m "..."` ile
+# yeni bir migration üret, `alembic upgrade head` ile uygula. Bu sayede
+# api ve worker container'larının aynı anda şemayı oluşturmaya çalışması
+# gibi race condition'lar da ortadan kalkıyor — migration sadece tek bir
+# yerden (docker-compose.yml'deki migrate servisi) çalıştırılıyor.

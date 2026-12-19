@@ -10,7 +10,7 @@ from alembic import context
 # böylece config.py ve models.py'yi import edebiliyoruz.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import models
+import models  # noqa: E402,F401  (tabloların Base.metadata'ya kaydolması için şart)
 from config import settings  # noqa: E402
 from database import Base  # noqa: E402
 
