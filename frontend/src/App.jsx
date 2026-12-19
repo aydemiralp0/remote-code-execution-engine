@@ -75,6 +75,16 @@ function formatRelativeTime(isoString) {
   return `${diffHour}sa önce`;
 }
 
+const API_KEY_STORAGE = "sandbox_api_key";
+
+function loadStoredApiKey() {
+  try {
+    return localStorage.getItem(API_KEY_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
 export default function App() {
   const [language, setLanguage] = useState(LANGUAGES[0]);
   const [code, setCode] = useState(LANGUAGES[0].template);
@@ -83,6 +93,7 @@ export default function App() {
   const [output, setOutput] = useState(null);
   const [history, setHistory] = useState([]);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [apiKey, setApiKey] = useState(loadStoredApiKey);
 
   const wsRef = useRef(null);
   const timerRef = useRef(null);
@@ -127,10 +138,21 @@ export default function App() {
     setLanguage(lang);
     setCode(lang.template);
   }
-
+  function handleApiKeyChange(value) {
+    setApiKey(value);
+    try {
+      localStorage.setItem(API_KEY_STORAGE, value);
+    } catch {
+      /* localStorage kapalıysa (gizli mod vb.) anahtar sadece bu oturumda kalır */
+    }
+  }
   function handleRun() {
     if (isRunning) return;
-
+    if (!apiKey.trim()) {
+      setStatusCode("SYSTEM_ERROR");
+      setOutput("Çalıştırmak için bir API anahtarı girin.");
+      return;
+    }
     wsRef.current?.close();
     setStatusCode("PENDING");
     setOutput(null);
@@ -139,8 +161,7 @@ export default function App() {
 
     fetch("/submit", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ language: language.id, code }),
+      headers: { "Content-Type": "application/json", "X-API-Key": apiKey.trim() },      body: JSON.stringify({ language: language.id, code }),
     })
       .then((r) => {
         if (!r.ok) return r.json().then((body) => Promise.reject(body.detail || "Gönderim başarısız."));
@@ -265,6 +286,15 @@ export default function App() {
             <span className="run-hint">
               {isRunning ? "Konteyner içinde çalışıyor…" : "Ctrl/Cmd+Enter ile de çalıştırabilirsiniz"}
             </span>
+                        <input
+              type="password"
+              className="api-key-input"
+              placeholder="API anahtarı (sk_...)"
+              value={apiKey}
+              onChange={(e) => handleApiKeyChange(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
             <button className="run-button" onClick={handleRun} disabled={isRunning}>
               {isRunning ? "Çalışıyor…" : "▶ Çalıştır"}
             </button>
