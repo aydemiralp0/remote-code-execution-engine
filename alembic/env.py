@@ -10,6 +10,7 @@ from alembic import context
 # böylece config.py ve models.py'yi import edebiliyoruz.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import models
 from config import settings  # noqa: E402
 from database import Base  # noqa: E402
 
