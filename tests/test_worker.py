@@ -180,6 +180,14 @@ def test_language_specific_limits_override_defaults(fake_docker):
     assert kwargs["environment"]["GOMAXPROCS"] == "1"
 
 
+@pytest.mark.parametrize("setting, expected", [("", None), ("runsc", "runsc")])
+def test_container_runtime_is_configurable(fake_docker, monkeypatch, setting, expected):
+    client, _ = fake_docker
+    monkeypatch.setattr(worker.settings, "container_runtime", setting)
+    worker._run_hardened_container("python", ["x"])
+    assert client.containers.run.call_args.kwargs["runtime"] == expected
+
+
 def test_oom_flag_is_read_from_container_state(fake_docker):
     _, container = fake_docker
     container.attrs = {"State": {"OOMKilled": True}}

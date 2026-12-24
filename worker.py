@@ -266,6 +266,9 @@ def _run_hardened_container(language: str, command):
         security_opt=["no-new-privileges"],
         user="nobody",
         environment=extra_env,
+        # Ayarlanan runtime host'ta kurulu değilse Docker hata verir ve iş
+        # SYSTEM_ERROR olur; sessizce daha zayıf izolasyona DÜŞÜLMEZ.
+        runtime=settings.container_runtime or None,
     )
 
     try:

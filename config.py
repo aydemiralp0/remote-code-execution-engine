@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     container_pids_limit: int = 64
     container_timeout_sec: int = 5
     max_output_chars: int = 10_000
+    # Sandbox konteynerlerinin OCI runtime'ı. Boşsa Docker'ın varsayılanı (runc)
+    # kullanılır; gVisor kurulu bir Linux host'ta "runsc" verilebilir.
+    container_runtime: str = ""
 
     # --- Rate limiting (/submit, IP başına) ---
     rate_limit_submit_per_minute: int = 10
