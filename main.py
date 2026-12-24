@@ -286,6 +286,7 @@ async def websocket_result(websocket: WebSocket, task_id: str):
     finally:
         try:
             await websocket.close()
-        except RuntimeError:
-            # Zaten kapanmışsa tekrar kapatmaya çalışmak hataya yol açar, yut.
+        except (RuntimeError, WebSocketDisconnect):
+            # Zaten kapanmışsa (biz ya da istemci kapattı) tekrar kapatmaya
+            # çalışmak hataya yol açar, yut.
             pass
