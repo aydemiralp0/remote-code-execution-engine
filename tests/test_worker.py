@@ -139,6 +139,7 @@ def fake_docker(monkeypatch):
     container = MagicMock()
     container.wait.return_value = {"StatusCode": 0}
     container.logs.return_value = b"ok"
+    container.attrs = {"State": {"OOMKilled": False}}
     client = MagicMock()
     client.containers.run.return_value = container
     monkeypatch.setattr(worker, "_get_docker_client", lambda: client)
@@ -147,7 +148,7 @@ def fake_docker(monkeypatch):
 
 def test_container_is_started_with_hardening_options(fake_docker):
     client, container = fake_docker
-    exit_code, logs = worker._run_hardened_container("python", ["echo"])
+    exit_code, logs, oom_killed = worker._run_hardened_container("python", ["echo"])
 
     kwargs = client.containers.run.call_args.kwargs
     assert kwargs["network_disabled"] is True
@@ -158,7 +159,7 @@ def test_container_is_started_with_hardening_options(fake_docker):
     assert kwargs["pids_limit"] == worker.PIDS_LIMIT
     assert kwargs["mem_limit"] == kwargs["memswap_limit"]
     assert "/tmp" in kwargs["tmpfs"]
-    assert (exit_code, logs) == (0, b"ok")
+    assert (exit_code, logs, oom_killed) == (0, b"ok", False)
     container.remove.assert_called_once_with(force=True)
 
 
@@ -169,6 +170,12 @@ def test_language_specific_limits_override_defaults(fake_docker):
     assert kwargs["mem_limit"] == "256m"
     assert kwargs["pids_limit"] == 128
     assert kwargs["environment"]["GOMAXPROCS"] == "1"
+
+
+def test_oom_flag_is_read_from_container_state(fake_docker):
+    _, container = fake_docker
+    container.attrs = {"State": {"OOMKilled": True}}
+    assert worker._run_hardened_container("python", ["x"])[2] is True
 
 
 def test_host_side_timeout_kills_and_removes_container(fake_docker):
@@ -187,9 +194,9 @@ def test_host_side_timeout_kills_and_removes_container(fake_docker):
 # --------------------------------------------------------------------------
 
 
-def stub_container(monkeypatch, exit_code, logs=b""):
+def stub_container(monkeypatch, exit_code, logs=b"", oom_killed=False):
     monkeypatch.setattr(
-        worker, "_run_hardened_container", lambda language, command: (exit_code, logs)
+        worker, "_run_hardened_container", lambda language, command: (exit_code, logs, oom_killed)
     )
 
 
@@ -206,6 +213,15 @@ def test_timeout_exit_codes(db, monkeypatch, exit_code):
     stub_container(monkeypatch, exit_code)
     run_task()
     assert db.record.status == SubmissionStatus.TIMEOUT
+
+
+@pytest.mark.parametrize("language, limit", [("python", worker.MEM_LIMIT), ("java", "256m")])
+def test_oom_is_reported_as_memory_error_not_timeout(db, monkeypatch, language, limit):
+    stub_container(monkeypatch, 137, b"once", oom_killed=True)
+    run_task(language=language)
+    assert db.record.status == SubmissionStatus.COMPILE_OR_RUNTIME_ERROR
+    assert f"Bellek sınırı aşıldı ({limit})" in db.record.output
+    assert db.record.output.endswith("once")
 
 
 def test_nonzero_exit_is_runtime_error_with_output(db, monkeypatch):
@@ -234,6 +250,14 @@ def test_invalid_utf8_output_does_not_crash(db, monkeypatch):
     run_task()
     assert db.record.status == SubmissionStatus.SUCCESS
     assert "ok" in db.record.output
+
+
+def test_nul_bytes_in_output_are_replaced(db, monkeypatch):
+    """PostgreSQL NUL kabul etmez; kalırsa commit patlar, kayıt PROCESSING'de takılır."""
+    stub_container(monkeypatch, 0, b"a\x00b")
+    run_task()
+    assert db.record.status == SubmissionStatus.SUCCESS
+    assert db.record.output == "a\ufffdb"
 
 
 def test_unsupported_language_is_rejected_without_docker(db, monkeypatch):

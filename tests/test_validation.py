@@ -46,3 +46,9 @@ def test_submit_missing_fields_returns_422():
 def test_submit_missing_body_returns_422():
     response = client.post("/submit", json={})
     assert response.status_code == 422
+
+
+def test_submit_rejects_nul_character_in_code():
+    response = client.post("/submit", json={"language": "python", "code": "print(1)\x00"})
+    assert response.status_code == 400
+    assert "NUL" in response.json()["detail"]

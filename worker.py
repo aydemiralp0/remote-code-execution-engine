@@ -218,6 +218,15 @@ def _build_run_command(language: str, code: str):
     return image, command
 
 
+def _was_oom_killed(container) -> bool:
+    """Konteynerde bellek sınırı yüzünden bir süreç öldürüldü mü?"""
+    try:
+        container.reload()
+    except docker.errors.APIError:
+        return False
+    return bool(container.attrs.get("State", {}).get("OOMKilled"))
+
+
 def _run_hardened_container(language: str, command):
     """
     Ortak, sertleştirilmiş Docker container çalıştırma fonksiyonu.
@@ -262,6 +271,7 @@ def _run_hardened_container(language: str, command):
         result = container.wait(timeout=container_timeout)
         exit_code = result.get("StatusCode", 1)
         logs = container.logs(stdout=True, stderr=True)
+        oom_killed = _was_oom_killed(container)
     except Exception:
         try:
             container.kill()
@@ -274,7 +284,7 @@ def _run_hardened_container(language: str, command):
         except docker.errors.APIError:
             pass
 
-    return exit_code, logs
+    return exit_code, logs, oom_killed
 
 
 @celery.task
@@ -299,7 +309,7 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
             return
 
         image, command = _build_run_command(language, code)
-        exit_code, logs = _run_hardened_container(language, command)
+        exit_code, logs, oom_killed = _run_hardened_container(language, command)
         output_text = logs.decode("utf-8", errors="replace").strip()
 
         if len(output_text) > MAX_OUTPUT_CHARS:
@@ -310,7 +320,7 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
         # exit code ile biter ama container.logs() hiçbir bayt döndürmez —
         # bu durumda kullanıcıya tamamen boş bir mesaj göstermek yerine en
         # azından exit code'u belirtiyoruz, ki hata sessizce kaybolmasın.
-        if not output_text and exit_code != 0:
+        if not output_text and exit_code != 0 and not oom_killed:
             output_text = (
                 f"[İşlem {exit_code} exit koduyla sonlandı ancak herhangi bir "
                 f"çıktı (stdout/stderr) yakalanamadı. Bu genelde sandbox "
@@ -329,6 +339,14 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
         if exit_code == 0:
             kayit.status = SubmissionStatus.SUCCESS
             kayit.output = output_text
+        elif oom_killed:
+            # OOM killer da süreci SIGKILL (137) ile öldürdüğü için bu kontrol
+            # zaman aşımı kontrolünden ÖNCE yapılmalı.
+            mem_limit = LANGUAGE_CONFIG[language].get("mem_limit", MEM_LIMIT)
+            kayit.status = SubmissionStatus.COMPILE_OR_RUNTIME_ERROR
+            kayit.output = (
+                f"Bellek sınırı aşıldı ({mem_limit}), program sonlandırıldı.\n{output_text}"
+            ).strip()
         elif exit_code in TIMEOUT_EXIT_CODES:
             kayit.status = SubmissionStatus.TIMEOUT
             kayit.output = "Güvenlik İhlali: Kodunuz maksimum süreyi aştığı için sonlandırıldı."
@@ -353,5 +371,11 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
         kayit.output = str(e)
 
     finally:
-        db.commit()
-        db.close()
+        # PostgreSQL metin kolonları NUL (0x00) kabul etmez; temizlenmezse
+        # commit patlar ve kayıt sonsuza dek PROCESSING durumunda kalır.
+        if kayit.output:
+            kayit.output = kayit.output.replace("\x00", "\ufffd")
+        try:
+            db.commit()
+        finally:
+            db.close()

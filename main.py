@@ -1,7 +1,8 @@
 import asyncio
+import datetime
 import uuid
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -89,6 +90,10 @@ def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
             detail=f"Desteklenmeyen dil! Sadece {desteklenenler} kullanabilirsiniz.",
         )
 
+    # PostgreSQL metin kolonları NUL (0x00) kabul etmez.
+    if "\x00" in request.code:
+        raise HTTPException(status_code=400, detail="Kod NUL (0x00) karakteri içeremez.")
+
     task_id = str(uuid.uuid4())
 
     yeni_kayit = CodeSubmission(
@@ -116,7 +121,7 @@ def get_result(task_id: str, db: Session = Depends(get_db)):
 
 
 @app.get("/history", response_model=list[HistoryItem])
-def get_history(limit: int = 20, db: Session = Depends(get_db)):
+def get_history(limit: int = Query(default=20, ge=1), db: Session = Depends(get_db)):
     """Son gönderimleri, en yeniden en eskiye doğru döner (üstteki zaman çizelgesi için)."""
     kayitlar = (
         db.query(CodeSubmission)
@@ -130,7 +135,9 @@ def get_history(limit: int = 20, db: Session = Depends(get_db)):
             status=STATUS_DISPLAY_TR.get(k.status, k.status.value),
             status_code=k.status.value,
             language=k.language,
-            created_at=k.created_at.isoformat(),
+            # DB'de timezone-naive UTC tutuluyor; ofset eklenmezse tarayıcı
+            # değeri yerel saat sanıp yanlış "x saat önce" gösterir.
+            created_at=k.created_at.replace(tzinfo=datetime.timezone.utc).isoformat(),
         )
         for k in kayitlar
     ]

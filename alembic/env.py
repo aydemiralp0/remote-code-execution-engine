@@ -20,7 +20,8 @@ config = context.config
 
 # alembic.ini'deki sabit URL yerine, .env'den okunan gerçek bağlantıyı kullan.
 # Böylece credential'lar burada da tekrar sabit kodlanmıyor.
-config.set_main_option("sqlalchemy.url", settings.database_url)
+# ConfigParser `%` işaretini interpolation sayar, bu yüzden `%%` olarak kaçırılıyor.
+config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

@@ -99,6 +99,7 @@ export default function App() {
   const timerRef = useRef(null);
   const startTimeRef = useRef(null);
   const runRef = useRef(null);
+  const viewRef = useRef(null); // geçmişten açılmış olan kaydın id'si
 
   const isRunning = statusCode === "PENDING" || statusCode === "PROCESSING";
 
@@ -130,7 +131,7 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      wsRef.current?.close();
+      closeWebSocket();
     };
   }, []);
 
@@ -153,7 +154,8 @@ export default function App() {
       setOutput("Çalıştırmak için bir API anahtarı girin.");
       return;
     }
-    wsRef.current?.close();
+    closeWebSocket();
+    viewRef.current = null;
     setStatusCode("PENDING");
     setOutput(null);
     setTaskId(null);
@@ -177,13 +179,24 @@ export default function App() {
       });
   }
 
+  function closeWebSocket() {
+    const ws = wsRef.current;
+    // Önce ref'i boşalt: eski bağlantının geç gelen olayları yok sayılsın.
+    wsRef.current = null;
+    ws?.close();
+  }
+
   function connectWebSocket(id) {
+    closeWebSocket();
     const ws = new WebSocket(wsUrlFor(id));
     wsRef.current = ws;
+    let finished = false;
 
     ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return;
       const data = JSON.parse(event.data);
       if (data.error) {
+        finished = true;
         setStatusCode("SYSTEM_ERROR");
         setOutput(data.error);
         return;
@@ -193,25 +206,46 @@ export default function App() {
 
       const terminal = data.status_code !== "PENDING" && data.status_code !== "PROCESSING";
       if (terminal) {
+        finished = true;
         loadHistory();
       }
     };
 
-    ws.onerror = () => {
-      setStatusCode((prev) => (prev === "PENDING" || prev === "PROCESSING" ? "SYSTEM_ERROR" : prev));
+    // onclose, hata durumunda da (onerror'dan sonra) tetiklenir. Nihai sonuç
+    // gelmeden bağlantı koparsa arayüz "çalışıyor" durumunda kilitli kalmasın.
+    ws.onclose = () => {
+      if (wsRef.current !== ws) return;
+      wsRef.current = null;
+      if (!finished) {
+        setStatusCode("SYSTEM_ERROR");
+        setOutput("Sonuç alınamadan bağlantı koptu. Geçmişten tekrar açabilirsiniz.");
+      }
     };
   }
 
   function handleHistoryClick(item) {
-    wsRef.current?.close();
+    closeWebSocket();
+    viewRef.current = item.task_id;
     setTaskId(item.task_id);
     setStatusCode(item.status_code);
     setOutput(null);
 
+    // Bitmemiş (ya da listede eski görünen) kayıtları canlı takip et; aksi
+    // halde durum hiç güncellenmez ve "Çalıştır" düğmesi kilitli kalır.
+    if (item.status_code === "PENDING" || item.status_code === "PROCESSING") {
+      setElapsedMs(0);
+      connectWebSocket(item.task_id);
+      return;
+    }
+
     fetch(`/result/${item.task_id}`)
       .then((r) => r.json())
-      .then((data) => setOutput(data.output))
-      .catch(() => setOutput("Sonuç yüklenemedi."));
+      .then((data) => data.output)
+      .catch(() => "Sonuç yüklenemedi.")
+      .then((text) => {
+        // Bu arada başka bir kayıt açıldıysa geç gelen yanıtı yok say.
+        if (viewRef.current === item.task_id) setOutput(text);
+      });
   }
   runRef.current = handleRun;
 
