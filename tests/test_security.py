@@ -159,3 +159,10 @@ def test_read_endpoints_do_not_require_key(env):
     client, _, _ = env
     assert client.get("/history").status_code == 200
     assert client.get("/result/yok").status_code == 404
+
+
+def test_history_timestamps_include_utc_offset(env):
+    client, Session, _ = env
+    key = new_key(Session)
+    client.post("/submit", json=PAYLOAD, headers={"X-API-Key": key})
+    assert client.get("/history").json()[0]["created_at"].endswith("+00:00")

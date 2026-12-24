@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 import uuid
 
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -134,7 +135,9 @@ def get_history(limit: int = 20, db: Session = Depends(get_db)):
             status=STATUS_DISPLAY_TR.get(k.status, k.status.value),
             status_code=k.status.value,
             language=k.language,
-            created_at=k.created_at.isoformat(),
+            # DB'de timezone-naive UTC tutuluyor; ofset eklenmezse tarayıcı
+            # değeri yerel saat sanıp yanlış "x saat önce" gösterir.
+            created_at=k.created_at.replace(tzinfo=datetime.timezone.utc).isoformat(),
         )
         for k in kayitlar
     ]
