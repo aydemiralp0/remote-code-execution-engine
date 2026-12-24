@@ -1,0 +1,5 @@
+- Kod içine sabit credential yazma; değerleri `config.py` içindeki `settings` nesnesinden oku.
+- Veritabanı URL'sinde sürücüyü açıkça `postgresql+psycopg2://` olarak belirt.
+- Migration'larda enum oluştururken `postgresql.ENUM` ve `create_type` kullan; genel `sa.Enum` bunu sessizce yok sayar.
+- Java şablonlarında sınıf adı `Main` olmalı, çünkü sandbox kodu her zaman `Main.java` olarak kaydediyor.
+- Gerçek Postgres veya Redis gerektiren testlere `integration` işaretini ekle.
