@@ -117,11 +117,13 @@ konuşur — bu sayede production'da CORS'a hiç ihtiyaç duyulmaz.
 3. Konteyner sonucu (çıktı + exit code) toplanır, `SUCCESS` / `TIMEOUT` /
    `COMPILE_OR_RUNTIME_ERROR` / `SYSTEM_ERROR` gibi bir duruma çevrilir ve
    veritabanına yazılır.
-4. **`GET /ws/{task_id}`** — frontend bu WebSocket'e bağlanır; backend, durum
-   değişikliklerini ~0.5 saniyede bir veritabanından okuyup client'a push eder,
-   nihai duruma ulaşınca bağlantıyı kapatır.
-5. **`GET /history`** — geçmiş gönderimlerin kronolojik listesini döner (arayüzdeki
-   üst şerit için).
+4. **`GET /ws/{task_id}`** — frontend bu WebSocket'e bağlanır ve ilk mesajda API
+   anahtarını gönderir. Worker her durum değişikliğinde Redis pub/sub'a bildirim
+   yayınlar; backend bildirimi alınca sonucu veritabanından okuyup client'a push
+   eder, nihai duruma ulaşınca bağlantıyı kapatır. Bildirim kaybolursa 5 saniyelik
+   yedek kontrol devreye girer.
+5. **`GET /history`** — anahtar sahibinin geçmiş gönderimlerini kronolojik olarak
+   döner (arayüzdeki üst şerit için).
 
 ## Güvenlik / izolasyon önlemleri
 
@@ -171,6 +173,17 @@ docker pull python:3.9-slim gcc:latest eclipse-temurin:21-jdk \
              node:20-slim php:8.3-cli-alpine golang:1.22-alpine
 ```
 
+### API anahtarı oluşturmak
+
+Kod çalıştırmak ve geçmişi görmek için bir API anahtarı gerekir:
+
+```bash
+docker compose run --rm api python manage_keys.py create --owner ali --name laptop
+```
+
+Anahtar yalnızca bir kez gösterilir; arayüzdeki "API anahtarı" alanına yapıştırın.
+Aynı `--owner` ile oluşturulan anahtarlar aynı geçmişi görür.
+
 ### Testleri çalıştırmak
 
 ```bash
@@ -180,6 +193,10 @@ pytest tests/ -v                    # DB gerektirmeyen + gerektiren testler
 ```
 
 ## API uç noktaları
+
+REST istekleri `X-API-Key` başlığı ister. WebSocket'te anahtar, bağlantı açılınca ilk
+mesaj olarak gönderilir: `{"api_key": "sk_..."}`. Herkes yalnızca kendi gönderimlerini
+görür; başkasının gönderimi için 404 döner.
 
 | Metod | Yol | Açıklama |
 |---|---|---|
@@ -197,6 +214,9 @@ project1/
 ├── models.py               # SQLAlchemy modelleri, durum enum'ı
 ├── database.py              # DB engine/session kurulumu
 ├── config.py                 # .env tabanlı merkezi ayarlar
+├── events.py                  # Redis pub/sub durum bildirimleri
+├── security.py                 # API anahtarı doğrulama + rate limit
+├── manage_keys.py               # API anahtarı yönetimi (komut satırı)
 ├── docker-compose.yml
 ├── Dockerfile                 # api/worker/migrate ortak image'ı
 ├── alembic/                    # veritabanı migration'ları
@@ -220,14 +240,16 @@ Her push/PR'da GitHub Actions şunları otomatik çalıştırır:
 
 ## Bilinen kısıtlar
 
-- Docker container izolasyonu, kernel'i paylaştığı için gVisor/Firecracker gibi
-  microVM tabanlı çözümler kadar güçlü bir izolasyon sağlamaz — bu bilinçli bir
-  mimari tercih, ancak production'da gerçek kullanıcı trafiği alacaksa bu sınırın
-  farkında olunmalı.
-- /result, /historyve WebSocket uç noktaları hâlâ kimlik doğrulaması istemiyor 
-  (yalnızca/submit API key + rate limit ile korunuyor).
-- WebSocket, gerçek push (Redis pub/sub) yerine DB polling ile çalışıyor; bu
-  ölçekte yeterli ama çok yüksek eşzamanlılıkta yeniden değerlendirilmeli.
+- Docker konteynerleri varsayılan runtime ile (`runc`) host'un kernel'ini paylaşır;
+  gVisor veya Firecracker kadar güçlü bir izolasyon sağlamaz. Kernel paylaşımı
+  Docker'ın çalışma biçiminden geldiği için uygulama kodunda giderilemez. gVisor
+  kurulu bir Linux host'ta `.env` içine `CONTAINER_RUNTIME=runsc` yazarak sandbox'lar
+  gVisor altında çalıştırılabilir. Bu seçenek henüz gerçek bir gVisor host'unda
+  denenmedi (bkz. [#12](https://github.com/aydemiralp0/remote-code-execution-engine/issues/12)).
+- Worker, sandbox konteynerlerini başlatabilmek için `docker.sock`'a erişir. Worker
+  ele geçirilirse host da ele geçirilmiş sayılır; gVisor bunu tek başına çözmez.
+- Sahiplik kontrolünden önce oluşturulmuş gönderimlerin sahibi bilinmediği için
+  bunlar veritabanında kalır ama API üzerinden görüntülenemez.
 
 ## Gelecek planları
 
@@ -237,11 +259,12 @@ Her planın gerekçesi, yapılış adımları ve tamamlanma ölçütleri kendi i
 
 - [x] API key tabanlı kimlik doğrulama + rate limiting
 - [x] Worker/sandbox mantığı için Docker'ı mock'layan birim testleri
+- [x] Gönderimleri API anahtarına bağlama, okuma uç noktalarını koruma ([#3](https://github.com/aydemiralp0/remote-code-execution-engine/issues/3))
+- [x] WebSocket'i DB polling yerine Redis pub/sub ile besleme ([#10](https://github.com/aydemiralp0/remote-code-execution-engine/issues/10))
 
 **Güvenlik ve dayanıklılık**
 
 - [ ] Kod boyutunu ve sandbox çıktısını kaynağında sınırlama ([#2](https://github.com/aydemiralp0/remote-code-execution-engine/issues/2))
-- [ ] Gönderimleri API anahtarına bağlama, okuma uç noktalarını koruma ([#3](https://github.com/aydemiralp0/remote-code-execution-engine/issues/3))
 - [ ] Production için port, Redis, CORS ve rate limit sertleştirmesi ([#4](https://github.com/aydemiralp0/remote-code-execution-engine/issues/4))
 - [ ] Takılı kalan görevleri ve sahipsiz konteynerleri toparlama ([#5](https://github.com/aydemiralp0/remote-code-execution-engine/issues/5))
 - [ ] gVisor (`runsc`) ile daha güçlü izolasyon değerlendirmesi ([#12](https://github.com/aydemiralp0/remote-code-execution-engine/issues/12))
@@ -256,7 +279,6 @@ Her planın gerekçesi, yapılış adımları ve tamamlanma ölçütleri kendi i
 **Altyapı ve kalite**
 
 - [ ] CI'da gerçek sandbox konteyneriyle uçtan uca test ([#6](https://github.com/aydemiralp0/remote-code-execution-engine/issues/6))
-- [ ] WebSocket'i DB polling yerine Redis pub/sub ile besleme ([#10](https://github.com/aydemiralp0/remote-code-execution-engine/issues/10))
 - [ ] `/metrics` endpoint'i (istek sayısı, ortalama süre, başarı oranı) ([#11](https://github.com/aydemiralp0/remote-code-execution-engine/issues/11))
 - [ ] Destek dışı kalan imajları ve bağımlılıkları güncelleme ([#14](https://github.com/aydemiralp0/remote-code-execution-engine/issues/14))
 - [ ] Geçmiş için indeks, sayfalama ve veri saklama süresi ([#15](https://github.com/aydemiralp0/remote-code-execution-engine/issues/15))
