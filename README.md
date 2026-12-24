@@ -231,12 +231,36 @@ Her push/PR'da GitHub Actions şunları otomatik çalıştırır:
 
 ## Gelecek planları
 
-- [X] API key tabanlı kimlik doğrulama + rate limiting
-- [ ] Worker/sandbox mantığı için Docker'ı mock'layan birim testleri
-- [ ] Basit bir `/metrics` endpoint'i (istek sayısı, ortalama süre, başarı oranı)
-- [ ] gVisor (`runsc`) ile daha güçlü izolasyon değerlendirmesi
-- [ ] Canlı bir demo deployment'ı (Render/Railway/Fly.io)
-- [ ] Daha fazla dil (Rust, Ruby)
+Her planın gerekçesi, yapılış adımları ve tamamlanma ölçütleri kendi issue'sunda yazılı.
+
+**Tamamlananlar**
+
+- [x] API key tabanlı kimlik doğrulama + rate limiting
+- [x] Worker/sandbox mantığı için Docker'ı mock'layan birim testleri
+
+**Güvenlik ve dayanıklılık**
+
+- [ ] Kod boyutunu ve sandbox çıktısını kaynağında sınırlama ([#2](https://github.com/aydemiralp0/remote-code-execution-engine/issues/2))
+- [ ] Gönderimleri API anahtarına bağlama, okuma uç noktalarını koruma ([#3](https://github.com/aydemiralp0/remote-code-execution-engine/issues/3))
+- [ ] Production için port, Redis, CORS ve rate limit sertleştirmesi ([#4](https://github.com/aydemiralp0/remote-code-execution-engine/issues/4))
+- [ ] Takılı kalan görevleri ve sahipsiz konteynerleri toparlama ([#5](https://github.com/aydemiralp0/remote-code-execution-engine/issues/5))
+- [ ] gVisor (`runsc`) ile daha güçlü izolasyon değerlendirmesi ([#12](https://github.com/aydemiralp0/remote-code-execution-engine/issues/12))
+
+**Yeni özellikler**
+
+- [ ] Programlara stdin girdisi verebilme ([#7](https://github.com/aydemiralp0/remote-code-execution-engine/issues/7))
+- [ ] Süre, exit code ve ayrı stdout/stderr gösterimi ([#8](https://github.com/aydemiralp0/remote-code-execution-engine/issues/8))
+- [ ] Geçmişten kodu editöre geri yükleme, dil değişiminde kodu koruma ([#9](https://github.com/aydemiralp0/remote-code-execution-engine/issues/9))
+- [ ] Daha fazla dil (Rust, Ruby) ([#13](https://github.com/aydemiralp0/remote-code-execution-engine/issues/13))
+
+**Altyapı ve kalite**
+
+- [ ] CI'da gerçek sandbox konteyneriyle uçtan uca test ([#6](https://github.com/aydemiralp0/remote-code-execution-engine/issues/6))
+- [ ] WebSocket'i DB polling yerine Redis pub/sub ile besleme ([#10](https://github.com/aydemiralp0/remote-code-execution-engine/issues/10))
+- [ ] `/metrics` endpoint'i (istek sayısı, ortalama süre, başarı oranı) ([#11](https://github.com/aydemiralp0/remote-code-execution-engine/issues/11))
+- [ ] Destek dışı kalan imajları ve bağımlılıkları güncelleme ([#14](https://github.com/aydemiralp0/remote-code-execution-engine/issues/14))
+- [ ] Geçmiş için indeks, sayfalama ve veri saklama süresi ([#15](https://github.com/aydemiralp0/remote-code-execution-engine/issues/15))
+- [ ] Canlı bir demo deployment'ı (güvenlik maddelerinden sonra) ([#16](https://github.com/aydemiralp0/remote-code-execution-engine/issues/16))
 
 ---
 
