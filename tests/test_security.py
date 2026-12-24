@@ -166,3 +166,9 @@ def test_history_timestamps_include_utc_offset(env):
     key = new_key(Session)
     client.post("/submit", json=PAYLOAD, headers={"X-API-Key": key})
     assert client.get("/history").json()[0]["created_at"].endswith("+00:00")
+
+
+@pytest.mark.parametrize("limit, expected", [(-1, 422), (0, 422), (1, 200), (1000, 200)])
+def test_history_limit_validation(env, limit, expected):
+    client, _, _ = env
+    assert client.get(f"/history?limit={limit}").status_code == expected

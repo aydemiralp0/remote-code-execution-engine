@@ -2,7 +2,7 @@ import asyncio
 import datetime
 import uuid
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -121,7 +121,7 @@ def get_result(task_id: str, db: Session = Depends(get_db)):
 
 
 @app.get("/history", response_model=list[HistoryItem])
-def get_history(limit: int = 20, db: Session = Depends(get_db)):
+def get_history(limit: int = Query(default=20, ge=1), db: Session = Depends(get_db)):
     """Son gönderimleri, en yeniden en eskiye doğru döner (üstteki zaman çizelgesi için)."""
     kayitlar = (
         db.query(CodeSubmission)
