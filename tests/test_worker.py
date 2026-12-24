@@ -23,6 +23,8 @@ class FakeSession:
     def __init__(self, record):
         self.record = record
         self.commits = 0
+        self.published = []  # her bildirim anındaki commit edilmiş durum
+        self.committed_status = None
         self.closed = False
 
     def query(self, *_):
@@ -36,6 +38,7 @@ class FakeSession:
 
     def commit(self):
         self.commits += 1
+        self.committed_status = self.record.status
 
     def close(self):
         self.closed = True
@@ -49,6 +52,11 @@ def make_record():
 def db(monkeypatch):
     session = FakeSession(make_record())
     monkeypatch.setattr(worker, "SessionLocal", lambda: session)
+    monkeypatch.setattr(
+        worker.events,
+        "publish_change",
+        lambda task_id: session.published.append(session.committed_status),
+    )
     return session
 
 
@@ -206,6 +214,12 @@ def test_success(db, monkeypatch):
     assert db.record.status == SubmissionStatus.SUCCESS
     assert db.record.output == "hello"
     assert db.closed
+
+
+def test_each_status_change_is_published_after_commit(db, monkeypatch):
+    stub_container(monkeypatch, 0, b"ok")
+    run_task()
+    assert db.published == [SubmissionStatus.PROCESSING, SubmissionStatus.SUCCESS]
 
 
 @pytest.mark.parametrize("exit_code", [124, 137, 143])

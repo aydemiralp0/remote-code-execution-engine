@@ -3,6 +3,7 @@ import base64
 import docker
 from celery import Celery
 
+import events
 from config import settings
 from database import SessionLocal
 from models import CodeSubmission, SubmissionStatus
@@ -298,6 +299,7 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
 
     kayit.status = SubmissionStatus.PROCESSING
     db.commit()
+    events.publish_change(task_id)
 
     try:
         if language not in SUPPORTED_LANGUAGES:
@@ -379,3 +381,4 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
             db.commit()
         finally:
             db.close()
+        events.publish_change(task_id)

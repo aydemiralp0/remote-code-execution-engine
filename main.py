@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+import events
 from database import SessionLocal
 from models import STATUS_DISPLAY_TR, ApiKey, CodeSubmission, SubmissionStatus
 from security import find_active_api_key, get_db, rate_limit_submit, require_api_key
@@ -33,8 +34,9 @@ app.add_middleware(
 # kopyasını tutup worker.py'den bağımsız sürüklenmesi (drift) — daha önce
 # yaşadığımız bir sınıf hata — artık mimari olarak mümkün değil.
 
-# WebSocket, sonucu bu aralıkla (saniye) DB'den tekrar okuyup client'a gönderir.
-WS_POLL_INTERVAL_SEC = 0.5
+# WebSocket sonucu Redis bildirimi gelince okur; bildirim kaybolursa diye
+# ayrıca bu aralıkla (saniye) DB'ye bakar.
+WS_FALLBACK_INTERVAL_SEC = 5
 
 # WebSocket açıldıktan sonra istemcinin API anahtarını göndermesi için süre.
 WS_AUTH_TIMEOUT_SEC = 5
@@ -221,27 +223,41 @@ def _fetch_result_sync(task_id: str, owner: str):
         db.close()
 
 
+async def _relay_status(websocket: WebSocket, task_id: str, owner: str, wait_for_change):
+    """Nihai duruma ulaşana kadar her durum değişikliğini client'a gönderir."""
+    last_sent_status = None
+    while True:
+        result = await run_in_threadpool(_fetch_result_sync, task_id, owner)
+        if result is None:
+            await websocket.send_json({"error": "Bilet numarası bulunamadı."})
+            return
+
+        response, raw_status = result
+        if raw_status != last_sent_status:
+            await websocket.send_json(response.model_dump())
+            last_sent_status = raw_status
+        if raw_status in TERMINAL_STATUSES:
+            return
+
+        await wait_for_change(WS_FALLBACK_INTERVAL_SEC)
+
+
+async def _wait_for_disconnect(websocket: WebSocket):
+    while (await websocket.receive())["type"] != "websocket.disconnect":
+        pass
+
+
 @app.websocket("/ws/{task_id}")
 async def websocket_result(websocket: WebSocket, task_id: str):
     """
     Frontend, /submit'ten aldığı task_id ile bu endpoint'e bağlanır ve ilk
     mesaj olarak API anahtarını gönderir (bkz. _authenticate_websocket).
-    Sunucu, durum nihai (SUCCESS/ERROR/TIMEOUT/...) bir değere ulaşana kadar
-    DB'yi periyodik olarak (WS_POLL_INTERVAL_SEC) kontrol edip her değişikliği
-    client'a JSON olarak gönderir; nihai duruma ulaşınca son mesajı gönderip
-    bağlantıyı kapatır.
-
-    NOT: Bu, Redis pub/sub ile worker'ın anlık "push" yapması yerine, DB
-    üzerinden "poll edip relay etme" yaklaşımıdır — daha az hareketli parça
-    içerdiği için (ekstra pub/sub altyapısı gerektirmiyor) tercih edildi ve
-    bu ölçekte (tek kullanıcı, düşük trafik) performans farkı ihmal
-    edilebilir düzeyde. İleride yüksek eşzamanlılık gerekirse, worker'ın
-    Redis'e publish ettiği, bu endpoint'in subscribe ettiği bir modele
-    geçilebilir.
+    Worker her durum değişikliğinde Redis'e bildirim yayınlar; sunucu bildirimi
+    alınca sonucu DB'den okuyup client'a JSON olarak gönderir. Nihai duruma
+    ulaşınca bağlantıyı kapatır.
     """
     await websocket.accept()
 
-    last_sent_status = None
     try:
         owner = await _authenticate_websocket(websocket)
         if owner is None:
@@ -249,23 +265,20 @@ async def websocket_result(websocket: WebSocket, task_id: str):
             await websocket.close(code=1008)
             return
 
-        while True:
-            result = await run_in_threadpool(_fetch_result_sync, task_id, owner)
-
-            if result is None:
-                await websocket.send_json({"error": "Bilet numarası bulunamadı."})
-                break
-
-            response, raw_status = result
-
-            if raw_status != last_sent_status:
-                await websocket.send_json(response.model_dump())
-                last_sent_status = raw_status
-
-            if raw_status in TERMINAL_STATUSES:
-                break
-
-            await asyncio.sleep(WS_POLL_INTERVAL_SEC)
+        # Sıra önemli: önce abone ol, sonra DB'yi oku (_relay_status). Tersi
+        # yapılırsa ikisinin arasında biten işin bildirimi kaçar.
+        async with events.listen(task_id) as wait_for_change:
+            relay = asyncio.create_task(_relay_status(websocket, task_id, owner, wait_for_change))
+            # Bildirim beklerken istemci ayrılırsa aboneliği hemen bırakmak için.
+            gone = asyncio.create_task(_wait_for_disconnect(websocket))
+            try:
+                await asyncio.wait({relay, gone}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in (relay, gone):
+                    task.cancel()
+                results = await asyncio.gather(relay, gone, return_exceptions=True)
+            if isinstance(results[0], Exception):
+                raise results[0]
 
     except WebSocketDisconnect:
         # Kullanıcı sayfadan ayrıldı / bağlantıyı kapattı — sorun değil.
@@ -274,6 +287,5 @@ async def websocket_result(websocket: WebSocket, task_id: str):
         try:
             await websocket.close()
         except RuntimeError:
-            # Zaten kapanmışsa (örn. yukarıda break ile) tekrar kapatmaya
-            # çalışmak hataya yol açabilir, sessizce yut.
+            # Zaten kapanmışsa tekrar kapatmaya çalışmak hataya yol açar, yut.
             pass
