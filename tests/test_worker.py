@@ -236,6 +236,14 @@ def test_invalid_utf8_output_does_not_crash(db, monkeypatch):
     assert "ok" in db.record.output
 
 
+def test_nul_bytes_in_output_are_replaced(db, monkeypatch):
+    """PostgreSQL NUL kabul etmez; kalırsa commit patlar, kayıt PROCESSING'de takılır."""
+    stub_container(monkeypatch, 0, b"a\x00b")
+    run_task()
+    assert db.record.status == SubmissionStatus.SUCCESS
+    assert db.record.output == "a\ufffdb"
+
+
 def test_unsupported_language_is_rejected_without_docker(db, monkeypatch):
     called = MagicMock()
     monkeypatch.setattr(worker, "_run_hardened_container", called)

@@ -89,6 +89,10 @@ def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
             detail=f"Desteklenmeyen dil! Sadece {desteklenenler} kullanabilirsiniz.",
         )
 
+    # PostgreSQL metin kolonları NUL (0x00) kabul etmez.
+    if "\x00" in request.code:
+        raise HTTPException(status_code=400, detail="Kod NUL (0x00) karakteri içeremez.")
+
     task_id = str(uuid.uuid4())
 
     yeni_kayit = CodeSubmission(

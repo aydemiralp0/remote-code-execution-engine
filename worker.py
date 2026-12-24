@@ -353,5 +353,11 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
         kayit.output = str(e)
 
     finally:
-        db.commit()
-        db.close()
+        # PostgreSQL metin kolonları NUL (0x00) kabul etmez; temizlenmezse
+        # commit patlar ve kayıt sonsuza dek PROCESSING durumunda kalır.
+        if kayit.output:
+            kayit.output = kayit.output.replace("\x00", "\ufffd")
+        try:
+            db.commit()
+        finally:
+            db.close()
