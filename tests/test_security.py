@@ -155,20 +155,67 @@ def test_failed_auth_attempts_also_count_toward_rate_limit(env):
     assert codes == [401, 401, 401, 429]
 
 
-def test_read_endpoints_do_not_require_key(env):
+@pytest.mark.parametrize("path", ["/history", "/result/yok"])
+@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "sk_yanlis"}])
+def test_read_endpoints_require_valid_key(env, path, headers):
     client, _, _ = env
-    assert client.get("/history").status_code == 200
-    assert client.get("/result/yok").status_code == 404
+    assert client.get(path, headers=headers).status_code == 401
+
+
+def test_result_for_unknown_task_is_404(env):
+    client, Session, _ = env
+    assert client.get("/result/yok", headers={"X-API-Key": new_key(Session)}).status_code == 404
+
+
+def test_submissions_are_visible_only_to_their_owner(env):
+    client, Session, _ = env
+    laptop = {"X-API-Key": new_key(Session, "ali", "laptop")}
+    ci = {"X-API-Key": new_key(Session, "ali", "ci")}
+    other = {"X-API-Key": new_key(Session, "veli")}
+    task_id = client.post("/submit", json=PAYLOAD, headers=laptop).json()["task_id"]
+
+    # Aynı sahibin diğer anahtarı da görür.
+    for headers in (laptop, ci):
+        assert client.get(f"/result/{task_id}", headers=headers).status_code == 200
+        assert [i["task_id"] for i in client.get("/history", headers=headers).json()] == [task_id]
+
+    assert client.get(f"/result/{task_id}", headers=other).status_code == 404
+    assert client.get("/history", headers=other).json() == []
+
+
+def test_history_survives_key_rotation(env):
+    client, Session, _ = env
+    old = new_key(Session, "ali", "eski")
+    client.post("/submit", json=PAYLOAD, headers={"X-API-Key": old})
+    db = Session()
+    manage_keys.revoke_key(db, manage_keys.list_keys(db, "ali")[0].id)
+    db.close()
+
+    new = new_key(Session, "ali", "yeni")
+    assert client.get("/history", headers={"X-API-Key": old}).status_code == 401
+    assert len(client.get("/history", headers={"X-API-Key": new}).json()) == 1
+
+
+def test_submissions_without_owner_are_hidden(env):
+    client, Session, _ = env
+    db = Session()
+    db.add(CodeSubmission(id="eski", language="python", code="", status="SUCCESS"))
+    db.commit()
+    db.close()
+    headers = {"X-API-Key": new_key(Session)}
+    assert client.get("/history", headers=headers).json() == []
+    assert client.get("/result/eski", headers=headers).status_code == 404
 
 
 def test_history_timestamps_include_utc_offset(env):
     client, Session, _ = env
     key = new_key(Session)
     client.post("/submit", json=PAYLOAD, headers={"X-API-Key": key})
-    assert client.get("/history").json()[0]["created_at"].endswith("+00:00")
+    assert client.get("/history", headers={"X-API-Key": key}).json()[0]["created_at"].endswith("+00:00")
 
 
 @pytest.mark.parametrize("limit, expected", [(-1, 422), (0, 422), (1, 200), (1000, 200)])
 def test_history_limit_validation(env, limit, expected):
-    client, _, _ = env
-    assert client.get(f"/history?limit={limit}").status_code == expected
+    client, Session, _ = env
+    headers = {"X-API-Key": new_key(Session)}
+    assert client.get(f"/history?limit={limit}", headers=headers).status_code == expected

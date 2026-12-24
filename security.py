@@ -78,6 +78,14 @@ def rate_limit_submit(request: Request, r=Depends(get_redis)):
         )
 
 
+def find_active_api_key(db: Session, plain_key: str) -> ApiKey | None:
+    """Anahtar kayıtlı ve iptal edilmemişse kaydını, aksi halde None döner."""
+    record = db.query(ApiKey).filter(ApiKey.key_hash == hash_api_key(plain_key)).first()
+    if record is None or record.revoked:
+        return None
+    return record
+
+
 def require_api_key(
     x_api_key: str | None = Header(default=None),
     db: Session = Depends(get_db),
@@ -85,7 +93,7 @@ def require_api_key(
     if not x_api_key:
         raise HTTPException(status_code=401, detail="API anahtarı gerekli (X-API-Key başlığı).")
 
-    record = db.query(ApiKey).filter(ApiKey.key_hash == hash_api_key(x_api_key)).first()
-    if record is None or record.revoked:
+    record = find_active_api_key(db, x_api_key)
+    if record is None:
         raise HTTPException(status_code=401, detail="Geçersiz veya iptal edilmiş API anahtarı.")
     return record

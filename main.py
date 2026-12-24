@@ -6,12 +6,12 @@ from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import desc
+from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from database import SessionLocal
-from models import STATUS_DISPLAY_TR, CodeSubmission, SubmissionStatus
-from security import get_db, rate_limit_submit, require_api_key
+from models import STATUS_DISPLAY_TR, ApiKey, CodeSubmission, SubmissionStatus
+from security import find_active_api_key, get_db, rate_limit_submit, require_api_key
 from worker import SUPPORTED_LANGUAGES, run_code_in_sandbox
 
 app = FastAPI(title="Remote Code Execution Engine (Kalıcı Hafızalı)")
@@ -36,7 +36,8 @@ app.add_middleware(
 # WebSocket, sonucu bu aralıkla (saniye) DB'den tekrar okuyup client'a gönderir.
 WS_POLL_INTERVAL_SEC = 0.5
 
-
+# WebSocket açıldıktan sonra istemcinin API anahtarını göndermesi için süre.
+WS_AUTH_TIMEOUT_SEC = 5
 
 
 class CodeRequest(BaseModel):
@@ -65,6 +66,16 @@ class HistoryItem(BaseModel):
     created_at: str
 
 
+def _owned_submissions(db: Session, owner: str):
+    """
+    Sadece bu sahibe ait gönderimler. Filtre anahtara değil sahibe göre: aynı
+    kişinin farklı anahtarları (laptop, ci...) aynı geçmişi görür, anahtar
+    iptal edilip yenilense de geçmiş kaybolmaz.
+    """
+    owner_keys = select(ApiKey.id).where(ApiKey.owner == owner)
+    return db.query(CodeSubmission).filter(CodeSubmission.api_key_id.in_(owner_keys))
+
+
 def _to_result_response(kayit: CodeSubmission) -> ResultResponse:
     return ResultResponse(
         task_id=kayit.id,
@@ -78,9 +89,14 @@ def _to_result_response(kayit: CodeSubmission) -> ResultResponse:
 @app.post(
     "/submit",
     response_model=SubmitResponse,
-    dependencies=[Depends(rate_limit_submit), Depends(require_api_key)],
+    # Rate limit önce çalışır, böylece hatalı anahtar denemeleri de sayılır.
+    dependencies=[Depends(rate_limit_submit)],
 )
-def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
+def submit_code(
+    request: CodeRequest,
+    api_key: ApiKey = Depends(require_api_key),
+    db: Session = Depends(get_db),
+):
     # Dil kontrolünü kuyruğa göndermeden önce API katmanında yapıyoruz,
     # geçersiz istekler worker'a kadar gitmesin.
     if request.language not in SUPPORTED_LANGUAGES:
@@ -101,6 +117,7 @@ def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
         language=request.language,
         code=request.code,
         status=SubmissionStatus.PENDING,
+        api_key_id=api_key.id,
     )
     db.add(yeni_kayit)
     db.commit()
@@ -111,9 +128,14 @@ def submit_code(request: CodeRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/result/{task_id}", response_model=ResultResponse)
-def get_result(task_id: str, db: Session = Depends(get_db)):
-    kayit = db.query(CodeSubmission).filter(CodeSubmission.id == task_id).first()
+def get_result(
+    task_id: str,
+    api_key: ApiKey = Depends(require_api_key),
+    db: Session = Depends(get_db),
+):
+    kayit = _owned_submissions(db, api_key.owner).filter(CodeSubmission.id == task_id).first()
 
+    # Başkasının kaydı için de 404: 403 dönmek kaydın var olduğunu açık ederdi.
     if not kayit:
         raise HTTPException(status_code=404, detail="Bilet numarası bulunamadı.")
 
@@ -121,10 +143,14 @@ def get_result(task_id: str, db: Session = Depends(get_db)):
 
 
 @app.get("/history", response_model=list[HistoryItem])
-def get_history(limit: int = Query(default=20, ge=1), db: Session = Depends(get_db)):
-    """Son gönderimleri, en yeniden en eskiye doğru döner (üstteki zaman çizelgesi için)."""
+def get_history(
+    limit: int = Query(default=20, ge=1),
+    api_key: ApiKey = Depends(require_api_key),
+    db: Session = Depends(get_db),
+):
+    """Anahtar sahibinin son gönderimlerini, en yeniden en eskiye doğru döner."""
     kayitlar = (
-        db.query(CodeSubmission)
+        _owned_submissions(db, api_key.owner)
         .order_by(desc(CodeSubmission.created_at))
         .limit(min(limit, 100))
         .all()
@@ -154,11 +180,40 @@ TERMINAL_STATUSES = {
 }
 
 
-def _fetch_result_sync(task_id: str):
+def _find_owner_sync(plain_key: str) -> str | None:
+    db = SessionLocal()
+    try:
+        record = find_active_api_key(db, plain_key)
+        return record.owner if record else None
+    finally:
+        db.close()
+
+
+async def _authenticate_websocket(websocket: WebSocket) -> str | None:
+    """
+    İlk mesajdan ({"api_key": "..."}) anahtar sahibini bulur; geçersizse None.
+
+    Tarayıcı WebSocket açarken özel başlık gönderemiyor. Anahtarı URL'ye koymak
+    ise onu Nginx/uvicorn erişim loglarına yazdırırdı, bu yüzden ilk mesajda
+    bekliyoruz.
+    """
+    try:
+        message = await asyncio.wait_for(websocket.receive_json(), WS_AUTH_TIMEOUT_SEC)
+    except (asyncio.TimeoutError, ValueError, KeyError):
+        # Zamanında gelmedi, JSON değil ya da metin yerine binary geldi.
+        return None
+
+    plain_key = message.get("api_key") if isinstance(message, dict) else None
+    if not isinstance(plain_key, str) or not plain_key:
+        return None
+    return await run_in_threadpool(_find_owner_sync, plain_key)
+
+
+def _fetch_result_sync(task_id: str, owner: str):
     """Senkron DB sorgusu; run_in_threadpool ile async event loop'u bloklamadan çağrılır."""
     db = SessionLocal()
     try:
-        kayit = db.query(CodeSubmission).filter(CodeSubmission.id == task_id).first()
+        kayit = _owned_submissions(db, owner).filter(CodeSubmission.id == task_id).first()
         if not kayit:
             return None
         return _to_result_response(kayit), kayit.status
@@ -169,7 +224,8 @@ def _fetch_result_sync(task_id: str):
 @app.websocket("/ws/{task_id}")
 async def websocket_result(websocket: WebSocket, task_id: str):
     """
-    Frontend, /submit'ten aldığı task_id ile bu endpoint'e bağlanır.
+    Frontend, /submit'ten aldığı task_id ile bu endpoint'e bağlanır ve ilk
+    mesaj olarak API anahtarını gönderir (bkz. _authenticate_websocket).
     Sunucu, durum nihai (SUCCESS/ERROR/TIMEOUT/...) bir değere ulaşana kadar
     DB'yi periyodik olarak (WS_POLL_INTERVAL_SEC) kontrol edip her değişikliği
     client'a JSON olarak gönderir; nihai duruma ulaşınca son mesajı gönderip
@@ -187,8 +243,14 @@ async def websocket_result(websocket: WebSocket, task_id: str):
 
     last_sent_status = None
     try:
+        owner = await _authenticate_websocket(websocket)
+        if owner is None:
+            await websocket.send_json({"error": "Geçersiz veya eksik API anahtarı."})
+            await websocket.close(code=1008)
+            return
+
         while True:
-            result = await run_in_threadpool(_fetch_result_sync, task_id)
+            result = await run_in_threadpool(_fetch_result_sync, task_id, owner)
 
             if result is None:
                 await websocket.send_json({"error": "Bilet numarası bulunamadı."})

@@ -43,7 +43,7 @@ def test_submit_creates_pending_and_result_is_retrievable(auth_headers):
     task_id = response.json()["task_id"]
     assert task_id
 
-    result = client.get(f"/result/{task_id}")
+    result = client.get(f"/result/{task_id}", headers=auth_headers)
     assert result.status_code == 200
     body = result.json()
     assert body["task_id"] == task_id
@@ -63,8 +63,8 @@ def test_submit_without_api_key_is_rejected():
     assert response.status_code == 401
 
 
-def test_result_for_unknown_task_id_returns_404():
-    response = client.get("/result/does-not-exist")
+def test_result_for_unknown_task_id_returns_404(auth_headers):
+    response = client.get("/result/does-not-exist", headers=auth_headers)
     assert response.status_code == 404
 
 
@@ -74,7 +74,7 @@ def test_history_includes_recent_submission(auth_headers):
     )
     task_id = submit_response.json()["task_id"]
 
-    history = client.get("/history?limit=50")
+    history = client.get("/history?limit=50", headers=auth_headers)
     assert history.status_code == 200
     task_ids = [item["task_id"] for item in history.json()]
     assert task_id in task_ids
