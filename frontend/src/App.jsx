@@ -92,6 +92,7 @@ export default function App() {
   const [statusCode, setStatusCode] = useState(null); // PENDING / PROCESSING / SUCCESS / ...
   const [output, setOutput] = useState(null);
   const [history, setHistory] = useState([]);
+  const [historyNote, setHistoryNote] = useState(""); // geçmiş boşsa gösterilecek açıklama
   const [elapsedMs, setElapsedMs] = useState(0);
   const [apiKey, setApiKey] = useState(loadStoredApiKey);
 
@@ -99,22 +100,44 @@ export default function App() {
   const timerRef = useRef(null);
   const startTimeRef = useRef(null);
   const runRef = useRef(null);
+  const apiKeyRef = useRef("");
   const viewRef = useRef(null); // geçmişten açılmış olan kaydın id'si
 
   const isRunning = statusCode === "PENDING" || statusCode === "PROCESSING";
 
+  // WebSocket geri çağrıları render'dan bağımsız çalıştığı için güncel anahtarı ref'ten okur.
+  const trimmedKey = apiKey.trim();
+  apiKeyRef.current = trimmedKey;
+
   const loadHistory = useCallback(() => {
-    fetch("/history?limit=15")
-      .then((r) => r.json())
-      .then(setHistory)
+    const key = apiKeyRef.current;
+    if (!key) {
+      setHistory([]);
+      setHistoryNote("Geçmişinizi görmek için API anahtarınızı girin.");
+      return;
+    }
+    fetch("/history?limit=15", { headers: { "X-API-Key": key } })
+      .then((r) => {
+        if (r.status === 401) return [[], "API anahtarı geçersiz veya iptal edilmiş."];
+        if (!r.ok) throw new Error();
+        return r.json().then((items) => [items, "Henüz gönderim yok — ilk kodunuzu çalıştırın."]);
+      })
+      .then(([items, note]) => {
+        // Bu arada anahtar değiştiyse eski anahtarın yanıtını gösterme.
+        if (apiKeyRef.current !== key) return;
+        setHistory(items);
+        setHistoryNote(note);
+      })
       .catch(() => {
         /* geçmiş yüklenemezse arayüzü bloklamaya değmez, sessizce geç */
       });
   }, []);
 
+  // Anahtar yazılırken her tuşta istek atmamak için kısa bir gecikme.
   useEffect(() => {
-    loadHistory();
-  }, [loadHistory]);
+    const timer = setTimeout(loadHistory, 400);
+    return () => clearTimeout(timer);
+  }, [trimmedKey, loadHistory]);
 
   // Elapsed süre sayacı — sadece çalışırken işliyor.
   useEffect(() => {
@@ -149,7 +172,7 @@ export default function App() {
   }
   function handleRun() {
     if (isRunning) return;
-    if (!apiKey.trim()) {
+    if (!trimmedKey) {
       setStatusCode("SYSTEM_ERROR");
       setOutput("Çalıştırmak için bir API anahtarı girin.");
       return;
@@ -163,7 +186,8 @@ export default function App() {
 
     fetch("/submit", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-API-Key": apiKey.trim() },      body: JSON.stringify({ language: language.id, code }),
+      headers: { "Content-Type": "application/json", "X-API-Key": trimmedKey },
+      body: JSON.stringify({ language: language.id, code }),
     })
       .then((r) => {
         if (!r.ok) return r.json().then((body) => Promise.reject(body.detail || "Gönderim başarısız."));
@@ -191,6 +215,9 @@ export default function App() {
     const ws = new WebSocket(wsUrlFor(id));
     wsRef.current = ws;
     let finished = false;
+
+    // Tarayıcı WebSocket'e başlık ekleyemiyor; sunucu anahtarı ilk mesajda bekliyor.
+    ws.onopen = () => ws.send(JSON.stringify({ api_key: apiKeyRef.current }));
 
     ws.onmessage = (event) => {
       if (wsRef.current !== ws) return;
@@ -238,8 +265,11 @@ export default function App() {
       return;
     }
 
-    fetch(`/result/${item.task_id}`)
-      .then((r) => r.json())
+    fetch(`/result/${item.task_id}`, { headers: { "X-API-Key": trimmedKey } })
+      .then((r) => {
+        if (!r.ok) throw new Error();
+        return r.json();
+      })
       .then((data) => data.output)
       .catch(() => "Sonuç yüklenemedi.")
       .then((text) => {
@@ -268,7 +298,7 @@ export default function App() {
       </header>
 
       <div className="history-rail">
-        {history.length === 0 && <span className="history-empty">Henüz gönderim yok — ilk kodunuzu çalıştırın.</span>}
+        {history.length === 0 && <span className="history-empty">{historyNote}</span>}
         {history.map((item) => {
           const tone = STATUS_MAP[item.status_code]?.tone || "idle";
           return (

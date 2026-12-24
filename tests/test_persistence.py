@@ -8,15 +8,18 @@ Lokal olarak çalıştırmak için:
     alembic upgrade head
     pytest -m integration
 """
+import time
 import uuid
 
 import pytest
 from fastapi.testclient import TestClient
 
+import events
 import main
 import manage_keys
 from database import SessionLocal
 from main import app
+from models import CodeSubmission, SubmissionStatus
 
 client = TestClient(app)
 
@@ -43,7 +46,7 @@ def test_submit_creates_pending_and_result_is_retrievable(auth_headers):
     task_id = response.json()["task_id"]
     assert task_id
 
-    result = client.get(f"/result/{task_id}")
+    result = client.get(f"/result/{task_id}", headers=auth_headers)
     assert result.status_code == 200
     body = result.json()
     assert body["task_id"] == task_id
@@ -63,8 +66,8 @@ def test_submit_without_api_key_is_rejected():
     assert response.status_code == 401
 
 
-def test_result_for_unknown_task_id_returns_404():
-    response = client.get("/result/does-not-exist")
+def test_result_for_unknown_task_id_returns_404(auth_headers):
+    response = client.get("/result/does-not-exist", headers=auth_headers)
     assert response.status_code == 404
 
 
@@ -74,7 +77,7 @@ def test_history_includes_recent_submission(auth_headers):
     )
     task_id = submit_response.json()["task_id"]
 
-    history = client.get("/history?limit=50")
+    history = client.get("/history?limit=50", headers=auth_headers)
     assert history.status_code == 200
     task_ids = [item["task_id"] for item in history.json()]
     assert task_id in task_ids
@@ -87,3 +90,42 @@ def test_rate_limit_with_real_redis(auth_headers, monkeypatch):
     codes = [client.post("/submit", json=payload, headers=auth_headers).status_code for _ in range(11)]
     assert codes[:10] == [200] * 10
     assert codes[10] == 429
+
+
+def test_websocket_is_pushed_through_real_redis(auth_headers, monkeypatch):
+    """Bildirim gerçek Redis'ten geçmeli; yedek kontrol (30 sn) devreye girmeden sonuç gelmeli."""
+    monkeypatch.setattr(main, "WS_FALLBACK_INTERVAL_SEC", 30)
+    monkeypatch.setattr(main.run_code_in_sandbox, "apply_async", lambda **kw: None)
+    task_id = client.post(
+        "/submit", json={"language": "python", "code": "print(1)"}, headers=auth_headers
+    ).json()["task_id"]
+
+    with client.websocket_connect(f"/ws/{task_id}") as ws:
+        ws.send_json({"api_key": auth_headers["X-API-Key"]})
+        assert ws.receive_json()["status_code"] == "PENDING"
+
+        db = SessionLocal()
+        try:
+            record = db.get(CodeSubmission, task_id)
+            record.status, record.output = SubmissionStatus.SUCCESS, "1"
+            db.commit()
+        finally:
+            db.close()
+        started = time.monotonic()
+        events.publish_change(task_id)
+        assert ws.receive_json()["output"] == "1"
+        assert time.monotonic() - started < 5
+
+
+def test_unreachable_redis_does_not_break_result_delivery(auth_headers, monkeypatch):
+    monkeypatch.setattr(main.run_code_in_sandbox, "apply_async", lambda **kw: None)
+    task_id = client.post(
+        "/submit", json={"language": "python", "code": "print(1)"}, headers=auth_headers
+    ).json()["task_id"]
+
+    monkeypatch.setattr(events.settings, "redis_port", 1)
+    monkeypatch.setattr(events, "_publisher", None)
+    events.publish_change(task_id)  # hata fırlatmamalı
+    with client.websocket_connect(f"/ws/{task_id}") as ws:
+        ws.send_json({"api_key": auth_headers["X-API-Key"]})
+        assert ws.receive_json()["status_code"] == "PENDING"

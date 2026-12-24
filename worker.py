@@ -3,6 +3,7 @@ import base64
 import docker
 from celery import Celery
 
+import events
 from config import settings
 from database import SessionLocal
 from models import CodeSubmission, SubmissionStatus
@@ -265,6 +266,9 @@ def _run_hardened_container(language: str, command):
         security_opt=["no-new-privileges"],
         user="nobody",
         environment=extra_env,
+        # Ayarlanan runtime host'ta kurulu değilse Docker hata verir ve iş
+        # SYSTEM_ERROR olur; sessizce daha zayıf izolasyona DÜŞÜLMEZ.
+        runtime=settings.container_runtime or None,
     )
 
     try:
@@ -298,6 +302,7 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
 
     kayit.status = SubmissionStatus.PROCESSING
     db.commit()
+    events.publish_change(task_id)
 
     try:
         if language not in SUPPORTED_LANGUAGES:
@@ -379,3 +384,4 @@ def run_code_in_sandbox(task_id: str, language: str, code: str):
             db.commit()
         finally:
             db.close()
+        events.publish_change(task_id)

@@ -23,6 +23,8 @@ class FakeSession:
     def __init__(self, record):
         self.record = record
         self.commits = 0
+        self.published = []  # her bildirim anındaki commit edilmiş durum
+        self.committed_status = None
         self.closed = False
 
     def query(self, *_):
@@ -36,6 +38,7 @@ class FakeSession:
 
     def commit(self):
         self.commits += 1
+        self.committed_status = self.record.status
 
     def close(self):
         self.closed = True
@@ -49,6 +52,11 @@ def make_record():
 def db(monkeypatch):
     session = FakeSession(make_record())
     monkeypatch.setattr(worker, "SessionLocal", lambda: session)
+    monkeypatch.setattr(
+        worker.events,
+        "publish_change",
+        lambda task_id: session.published.append(session.committed_status),
+    )
     return session
 
 
@@ -172,6 +180,14 @@ def test_language_specific_limits_override_defaults(fake_docker):
     assert kwargs["environment"]["GOMAXPROCS"] == "1"
 
 
+@pytest.mark.parametrize("setting, expected", [("", None), ("runsc", "runsc")])
+def test_container_runtime_is_configurable(fake_docker, monkeypatch, setting, expected):
+    client, _ = fake_docker
+    monkeypatch.setattr(worker.settings, "container_runtime", setting)
+    worker._run_hardened_container("python", ["x"])
+    assert client.containers.run.call_args.kwargs["runtime"] == expected
+
+
 def test_oom_flag_is_read_from_container_state(fake_docker):
     _, container = fake_docker
     container.attrs = {"State": {"OOMKilled": True}}
@@ -206,6 +222,12 @@ def test_success(db, monkeypatch):
     assert db.record.status == SubmissionStatus.SUCCESS
     assert db.record.output == "hello"
     assert db.closed
+
+
+def test_each_status_change_is_published_after_commit(db, monkeypatch):
+    stub_container(monkeypatch, 0, b"ok")
+    run_task()
+    assert db.published == [SubmissionStatus.PROCESSING, SubmissionStatus.SUCCESS]
 
 
 @pytest.mark.parametrize("exit_code", [124, 137, 143])

@@ -1,7 +1,7 @@
 import datetime
 import enum
 
-from sqlalchemy import Boolean, Column, DateTime, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, String, Text
 from sqlalchemy import Enum as SAEnum
 
 from database import Base
@@ -49,6 +49,15 @@ class CodeSubmission(Base):
     )
 
     output = Column(Text, nullable=True)
+
+    # Gönderimi oluşturan anahtar; okuma uç noktaları sahipliği buradan
+    # kontrol eder. NULL: sahiplik eklenmeden önceki (sahibi bilinmeyen) kayıt.
+    api_key_id = Column(
+        String,
+        ForeignKey("api_keys.id", name="fk_submissions_api_key_id"),
+        nullable=True,
+        index=True,
+    )
 
     # NOT: Kolon timezone-naive (migration'daki tanımla tutarlı olması için,
     # bkz. alembic/versions/0001_...); değeri üretirken timezone-aware bir
